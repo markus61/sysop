@@ -1,0 +1,13 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // opencode-polkit turns sudo into pkexec, so the desktop shows a password dialog.
+  // Remove it on machines without a graphical polkit agent (servers): use `sysop --sudo` there.
+  "plugins": ["opencode-polkit"],
+  "permissions": [
+    { "action": "shell", "resource": "sudo *", "effect": "ask" },
+    { "action": "shell", "resource": "sudo -n *", "effect": "allow" },
+    { "action": "shell", "resource": "sudo bash @SCRIPTS_DIR@/*", "effect": "allow" },
+    { "action": "shell", "resource": "sudo apt update", "effect": "allow" },
+    { "action": "shell", "resource": "sudo rm *", "effect": "deny" }
+  ]
+}

@@ -1,0 +1,717 @@
+#!/usr/bin/env bash
+# Run an OpenCode prompt in the 'localhost' system administration project.
+#
+# Usage:
+#   sysop "show me the failed systemd units and suggest fixes"
+#   sysop --answer "use the second option"
+#   sysop --new "start over in a fresh session"
+#   sysop --sudo            run the latest script of the current session as root
+#   sysop --sudo --undo     undo the script that was applied last
+#   sysop --model provider/model "some prompt"
+#
+# Pseudo-interactivity: `opencode run` is non-interactive, so when a run stops
+# because it needs a decision, send the answer as a follow-up message with
+# sysop's own --answer flag. It targets the session sysop last used.
+#
+# Root: no agent ever runs as root. The normal (user mode) agent writes a
+# script and a companion <script>.undo into the scripts directory
+# ($SCRIPTS_DIR, scripts/ of the project repository, outside the bundle).
+# The bundle documents each script with a `type: Resolution` concept.
+#
+# Which scripts belong to a session: after every agent run sysop compares the
+# content hashes of the scripts directory before and after. New or changed
+# files are recorded for that session ($STATE_DIR/sessions/<session id>), in the
+# order they were written, whatever tool wrote them.
+#
+# `sysop --sudo` then
+#   1. picks the latest script of the session (scripts that another script of
+#      the session mentions are helpers and are skipped),
+#   2. stages the new or changed files of the session and shows script and undo
+#      script exactly as staged,
+#   3. asks for confirmation on your terminal (/dev/tty, so an agent's shell
+#      cannot answer). `y` commits what was shown (review and commit are one
+#      action) and `n` unstages it again,
+#   4. runs that commit (git archive) as root with sudo,
+#   5. logs script, output and exit status under $STATE_DIR/runs/ (outside the
+#      bundle, owned by you) and appends the run to the ledger
+#      ($STATE_DIR/applied.tsv),
+#   6. pipes the complete output (last 200 lines when longer) into the same
+#      user-mode session. The agent then verifies without root, updates the bundle and commits (success) or suggests next steps (failure).
+# `sysop --sudo --undo` runs the .undo of the script applied last, in the version
+# that was applied, and marks it undone only when the undo succeeded. Repeating
+# it walks back through earlier runs. Root never writes to the bundle.
+# All of this lives in this script and in bundle/agents/sysop.md; AGENTS.md
+# stays agent-neutral.
+#
+# Every run exports AI_AGENT=sysop. bin/kb context then prints
+# bundle/agents/sysop.md, which holds the rules for agents started by sysop.
+# The name is AI_AGENT, not AGENT: OpenCode overwrites AGENT with "1" in every
+# shell command it runs, but keeps an AI_AGENT that is already set.
+#
+# OpenCode's own flags (including --continue/-c and --session/-s) are passed
+# through unchanged.
+
+set -euo pipefail
+
+# The project is the directory sysop-init created (AGENTS.md, bin/kb, bundle/).
+# Order: $LOCALHOST_PROJECT, the first line of ~/.config/sysop/project (written
+# by sysop-init), then ~/src/localhost.
+project_from_config() {
+  local file="${XDG_CONFIG_HOME:-$HOME/.config}/sysop/project" line=""
+  [ -f "$file" ] && IFS= read -r line < "$file" || true
+  printf '%s' "${line:-$HOME/src/localhost}"
+}
+
+opencode_default() {
+  command -v opencode 2>/dev/null || printf '%s' "$HOME/.opencode/bin/opencode"
+}
+
+readonly OPENCODE_BIN="${OPENCODE_BIN:-$(opencode_default)}"
+readonly LOCALHOST_PROJECT="${LOCALHOST_PROJECT:-$(project_from_config)}"
+# The scripts live in scripts/ of the project repository. SYSOP_SCRIPTS_REPO is the
+# old name of SYSOP_SCRIPTS_DIR (still honoured).
+readonly SCRIPTS_DIR="${SYSOP_SCRIPTS_DIR:-${SYSOP_SCRIPTS_REPO:-$LOCALHOST_PROJECT/scripts}}"
+readonly SUDO_BIN="${SUDO_BIN:-sudo}"
+readonly ETC_DIR="${SYSOP_ETC_DIR:-/etc}"
+readonly AGENT_NAME="sysop"
+readonly STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/sysop"
+readonly LAST_SESSION_FILE="$STATE_DIR/last-session"
+readonly RUNS_DIR="$STATE_DIR/runs"
+readonly SESSIONS_DIR="$STATE_DIR/sessions"
+readonly LEDGER_FILE="$STATE_DIR/applied.tsv"
+readonly FEEDBACK_MAX_LINES=200
+
+# Runs as root through `sudo bash -c`. The snapshot arrives as a tar stream on
+# stdin. Arguments: $1 script (relative to the snapshot root), $2 /etc dir.
+# It only reads: it records /etc (etckeeper git) and package state before and
+# after the script, and prints a summary with the commands that would undo it.
+# sort and comm run with LC_ALL=C: under en_GB.UTF-8 they disagree on the order
+# of the real dpkg list and comm warns "not in sorted order".
+readonly ROOT_RUNNER='
+script=$1; etc_dir=$2
+tmp=$(mktemp -d) || exit 1
+trap "rm -rf \"$tmp\"" EXIT
+tar -x --no-same-owner -C "$tmp" || exit 1
+
+etc_head() { git -C "$etc_dir" rev-parse --short HEAD 2>/dev/null || echo none; }
+etc_dirty() { git -C "$etc_dir" status --porcelain 2>/dev/null | wc -l; }
+packages() { dpkg-query -W -f="\${Package} \${Version}\n" 2>/dev/null | LC_ALL=C sort; }
+cap() { head -n 20; }
+
+pre_head=$(etc_head); pre_dirty=$(etc_dirty); pre_packages=$(packages)
+
+( cd "$tmp" && bash "$script" </dev/null )
+run_status=$?
+
+post_head=$(etc_head); post_dirty=$(etc_dirty); post_packages=$(packages)
+added=$(LC_ALL=C comm -13 <(printf "%s\n" "$pre_packages") <(printf "%s\n" "$post_packages"))
+removed=$(LC_ALL=C comm -23 <(printf "%s\n" "$pre_packages") <(printf "%s\n" "$post_packages"))
+
+echo "== sysop record (read-only, nothing here was changed by sysop) =="
+echo "script exit status: $run_status"
+echo "/etc: HEAD $pre_head -> $post_head; uncommitted files before: $pre_dirty, after: $post_dirty"
+if [ "$pre_head" != "$post_head" ] && [ "$pre_head" != none ]; then
+  echo "  undo /etc (valid if nothing else changed /etc since): sudo git -C $etc_dir revert --no-edit $pre_head..$post_head"
+fi
+[ "$post_dirty" -gt 0 ] && echo "  WARNING: the script left /etc changes uncommitted. It must run etckeeper commit itself; fix the script."
+if [ -n "$added$removed" ]; then
+  echo "packages: added or upgraded:"; printf "%s\n" "$added" | sed "/^$/d" | cap | sed "s/^/  + /"
+  echo "packages: removed or replaced:"; printf "%s\n" "$removed" | sed "/^$/d" | cap | sed "s/^/  - /"
+else
+  echo "packages: unchanged"
+fi
+exit "$run_status"
+'
+
+usage() {
+  cat <<'EOF'
+usage: sysop --version
+       sysop [--new] <prompt...>
+       sysop [--new] [opencode run flags] <prompt...>
+       sysop --answer "<answer>"
+       sysop --sudo [--no-continue] [--session ID] [<script>]
+       sysop --sudo --undo [--no-continue]
+       sysop --sudo --list
+
+Runs 'opencode run' in the localhost project. A prompt continues the session
+sysop used last; --new starts a fresh session instead (sysop's own flag).
+
+Pseudo-interactive follow-up: when a run stops because it needs a decision,
+answer it in the session sysop just used:
+
+    sysop --answer "use the second option"
+
+Root: when the agent ends with "Needs root: sysop --sudo", run
+
+    sysop --sudo            the latest script of the current session
+    sysop --sudo --undo     the undo of the script applied last
+
+sysop shows the script (and its undo), asks you to confirm, commits what you
+confirmed (only files of the scripts directory) to the project repository, runs
+that commit as root, logs it in
+~/.local/state/sysop/runs/ and continues the session with the result.
+--no-continue skips that last step. --list shows the scripts in the scripts directory.
+
+--answer, --new and --sudo are sysop's own flags. OpenCode's flags (--continue,
+--session, --model, --agent, ...) are passed through unchanged.
+EOF
+}
+
+die() { echo "sysop: $1" >&2; exit "${2:-1}"; }
+
+# git runs in the scripts directory, so paths are relative to it. Object names
+# need "./" for that (":./name", "<commit>:./name"), a plain ":name" would be
+# relative to the repository root.
+sgit() { git -C "$SCRIPTS_DIR" "$@"; }
+
+scripts_in_git() { [ -d "$SCRIPTS_DIR" ] && sgit rev-parse --is-inside-work-tree >/dev/null 2>&1; }
+
+read_newest_session() {
+  if ! command -v jq >/dev/null 2>&1; then
+    return 0
+  fi
+  "$OPENCODE_BIN" session list --format json -n 1 2>/dev/null |
+    jq -r '.[0].id // empty' 2>/dev/null || true
+}
+
+# --- scripts directory -------------------------------------------------------
+
+# "path<TAB>blob hash" for every file of the scripts directory, committed or
+# not, sorted for comm.
+scripts_snapshot() {
+  local path
+  scripts_in_git || return 0
+  sgit ls-files -z --cached --others --exclude-standard |
+    while IFS= read -r -d '' path; do
+      if [ -f "$SCRIPTS_DIR/$path" ] && [ ! -L "$SCRIPTS_DIR/$path" ]; then
+        printf '%s\t%s\n' "$path" "$(sgit hash-object -- "$SCRIPTS_DIR/$path")"
+      fi
+    done | LC_ALL=C sort
+}
+
+# Records the files a run created or changed under the session it used, oldest
+# first. A file that changed again moves to the end.
+# $1 session id, $2 snapshot taken before the run.
+record_session_scripts() {
+  local session_id=$1 before_file=$2 changed path file
+  [ -n "$session_id" ] && scripts_in_git || return 0
+  changed="$(LC_ALL=C comm -13 "$before_file" <(scripts_snapshot) | cut -f1)"
+  [ -n "$changed" ] || return 0
+  mkdir -p "$SESSIONS_DIR"
+  file="$SESSIONS_DIR/$session_id"
+  {
+    if [ -f "$file" ]; then grep -vxFf <(printf '%s\n' "$changed") "$file" || true; fi
+    while IFS= read -r path; do
+      printf '%s %s\n' "$(stat -c %.9Y "$SCRIPTS_DIR/$path")" "$path"
+    done <<<"$changed" | sort -n | cut -d' ' -f2-
+  } > "$file.new"
+  mv "$file.new" "$file"
+}
+
+# Text of a git object. $1 is ":./path" (index) or "<commit>:./path", relative to
+# the scripts directory. Empty when the object does not exist.
+object_text() { sgit show "$1" 2>/dev/null || true; }
+
+is_bash_text() { awk 'NR == 1 && /^#!.*bash/ { found = 1 } END { exit !found }' <<<"$1"; }
+declares_read_only_text() { awk 'NR <= 15 && /^# sysop: read-only[ \t]*$/ { found = 1 } END { exit !found }' <<<"$1"; }
+calls_etckeeper_commit_text() { grep -q 'etckeeper commit' <<<"$1"; }
+
+# The latest script of a session. Files written later win. A script that
+# another script of the session mentions is a helper (for example the MOTD part
+# that a install script copies) and is skipped. .undo files stand for their
+# script; data files and anything without a bash shebang are ignored.
+latest_session_script() {
+  local file="$SESSIONS_DIR/$1" path base other
+  local -a scripts=()
+  [ -f "$file" ] || return 1
+  while IFS= read -r path; do
+    base="${path%.undo}"
+    [ -f "$SCRIPTS_DIR/$base" ] && [ ! -L "$SCRIPTS_DIR/$base" ] || continue
+    is_bash_text "$(head -n 1 "$SCRIPTS_DIR/$base")" || continue
+    case " ${scripts[*]:-} " in *" $base "*) continue ;; esac
+    scripts+=("$base")
+  done < <(tac "$file")
+  [ "${#scripts[@]}" -gt 0 ] || return 1
+  for base in "${scripts[@]}"; do
+    local mentioned=false
+    for other in "${scripts[@]}"; do
+      [ "$other" = "$base" ] && continue
+      if grep -qF -- "$base" "$SCRIPTS_DIR/$other"; then mentioned=true; break; fi
+    done
+    if [ "$mentioned" = false ]; then printf '%s\n' "$base"; return 0; fi
+  done
+  printf '%s\n' "${scripts[0]}"
+}
+
+list_root_scripts() {
+  local file name status dirty
+  echo "Scripts in $SCRIPTS_DIR:" >&2
+  for file in "$SCRIPTS_DIR"/*; do
+    [ -f "$file" ] && [ ! -L "$file" ] || continue
+    name="$(basename "$file")"
+    case "$name" in *.undo|README*) continue ;; esac
+    is_bash_text "$(head -n 1 "$file")" || continue
+    if [ -f "$file.undo" ]; then
+      status="undo: $name.undo"
+    elif declares_read_only_text "$(head -n 15 "$file")"; then
+      status="read-only"
+    else
+      status="NO UNDO"
+    fi
+    dirty=""
+    [ -n "$(sgit status --porcelain -- "$name")" ] && dirty=", uncommitted"
+    printf '  %s  [%s%s]\n' "$name" "$status" "$dirty" >&2
+  done
+}
+
+# --- ledger ------------------------------------------------------------------
+# Tab separated, one line per root run.
+#   apply: stamp, apply, script, commit, blob, exit, session, undoable|readonly|none
+#   undo:  stamp, undo, apply stamp, script, commit, blob, exit, session
+# An empty session is written as "-": read splits on tabs, which are
+# whitespace, so empty fields would collapse.
+
+ledger_add() {
+  local IFS=$'\t'
+  mkdir -p "$STATE_DIR"
+  printf '%s\n' "$*" >> "$LEDGER_FILE"
+}
+
+# The last applied script that has an undo and whose undo has not succeeded yet.
+latest_undoable_apply() {
+  [ -s "$LEDGER_FILE" ] || return 1
+  awk -F'\t' '
+    $2 == "undo" && $7 == 0 { undone[$3] = 1 }
+    $2 == "apply" && $8 == "undoable" { count++; line[count] = $0; id[count] = $1 }
+    END { for (i = count; i >= 1; i--) if (!(id[i] in undone)) { print line[i]; exit } }
+  ' "$LEDGER_FILE"
+}
+
+# How often the undo of the apply with this stamp has failed. $1 apply stamp.
+failed_undo_count() {
+  [ -s "$LEDGER_FILE" ] || { echo 0; return 0; }
+  awk -F'\t' -v id="$1" '$2 == "undo" && $3 == id && $7 != 0 { n++ } END { print n + 0 }' "$LEDGER_FILE"
+}
+
+# The stamp of an earlier successful apply of exactly this script content that
+# has not been undone since. $1 script, $2 blob.
+earlier_apply() {
+  [ -s "$LEDGER_FILE" ] || return 0
+  awk -F'\t' -v script="$1" -v blob="$2" '
+    $2 == "undo" && $7 == 0 { undone[$3] = 1 }
+    $2 == "apply" && $3 == script && $5 == blob && $6 == 0 { last = $1 }
+    END { if (last != "" && !(last in undone)) print last }
+  ' "$LEDGER_FILE"
+}
+
+# --- sudo mode ---------------------------------------------------------------
+
+# Resolves the script to apply into script_rel.
+resolve_apply_script() {
+  local arg=${1:-} real
+  if [ -z "$arg" ]; then
+    [ -n "$session_id" ] || die "no sysop session yet. Run a prompt first, or name a script: sysop --sudo <script>"
+    script_rel="$(latest_session_script "$session_id")" ||
+      die "session $session_id has not created a script. Name one, or see: sysop --sudo --list"
+    script_origin="latest script of session $session_id"
+    return
+  fi
+  case "$arg" in
+    */*) ;;
+    *) arg="$SCRIPTS_DIR/$arg" ;;
+  esac
+  [ ! -L "$arg" ] || die "refusing a symlink: $arg"
+  real="$(realpath -e -- "$arg")" || die "no such file: $arg"
+  [ "$(dirname "$real")" = "$(realpath "$SCRIPTS_DIR")" ] ||
+    die "only scripts directly in $SCRIPTS_DIR can run as root"
+  script_rel="$(basename "$real")"
+  script_origin="named on the command line"
+}
+
+# Stages the dirty files that belong to this run: the script, its undo, and the
+# files the session changed. Sets staged_files. Nothing else is touched.
+stage_session_files() {
+  local candidate session_file="$SESSIONS_DIR/$session_id"
+  local -a candidates=("$script_rel") dirty=()
+  [ -f "$SCRIPTS_DIR/$script_rel.undo" ] && candidates+=("$script_rel.undo")
+  if [ -n "$session_id" ] && [ -f "$session_file" ]; then
+    while IFS= read -r candidate; do candidates+=("$candidate"); done < "$session_file"
+  fi
+  while IFS= read -r candidate; do
+    [ -f "$SCRIPTS_DIR/$candidate" ] || continue
+    [ -n "$(sgit status --porcelain -- "$candidate")" ] && dirty+=("$candidate")
+  done < <(printf '%s\n' "${candidates[@]}" | awk '!seen[$0]++')
+  staged_files=("${dirty[@]}")
+  [ "${#staged_files[@]}" -gt 0 ] || return 0
+  sgit diff --cached --quiet -- . ||
+    die "the index has staged changes in $SCRIPTS_DIR. Commit or reset them first"
+  sgit add -- "${staged_files[@]}"
+  # Whatever ends the run (decline, error, ctrl-c), never leave files staged.
+  trap unstage_session_files EXIT
+}
+
+# Commits the staged files (what the user just confirmed) and forgets them, so
+# the exit trap has nothing left to unstage. $1 the script they belong to.
+commit_staged_files() {
+  [ "${#staged_files[@]}" -gt 0 ] || return 0
+  # Only these files, even if the user staged other things in the project. The
+  # pre-commit hook validates the bundle, which has nothing to do with this
+  # commit and must not block a run that was just confirmed.
+  sgit commit -q --no-verify -m "sysop: $1 (confirmed by $(id -un))" -m "Files: ${staged_files[*]}" -- "${staged_files[@]}"
+  staged_files=()
+}
+
+unstage_session_files() {
+  [ "${#staged_files[@]}" -gt 0 ] && sgit reset -q -- "${staged_files[@]}" || true
+}
+
+# Sets script_kind and undo_rel for the staged version of script_rel.
+classify_apply_script() {
+  local text undo_text
+  text="$(object_text ":./$script_rel")"
+  [ -n "$text" ] || die "$script_rel is not in the scripts directory"
+  is_bash_text "$text" || die "$script_rel is not a bash script (no bash shebang)"
+  undo_rel=""
+  case "$script_rel" in
+    *.undo) script_kind="undo script" ;;
+    *)
+      undo_text="$(object_text ":./$script_rel.undo")"
+      if [ -n "$undo_text" ]; then
+        is_bash_text "$undo_text" || die "$script_rel.undo is not a bash script (no bash shebang)"
+        undo_rel="$script_rel.undo"
+        script_kind="change script with undo"
+      elif declares_read_only_text "$text"; then
+        script_kind="read-only (declared by the script)"
+      else
+        script_kind="NO UNDO SCRIPT"
+      fi
+      ;;
+  esac
+}
+
+# Shows what will run and asks. $1 object prefix (":./" for the index or
+# "<commit>:./"), then the paths to show. Reads the answer from /dev/tty, so a
+# process without a terminal (an agent's shell) can neither see nor answer it.
+# There is deliberately no override. Returns 1 when the user declines.
+confirm_root_run() {
+  local prefix=$1 shown_path pager=cat answer="" previous
+  shift
+  command -v less >/dev/null 2>&1 && pager="less -FRX"
+  {
+    echo "================ sysop --sudo: review ================"
+    echo "action : $run_action"
+    echo "script : $run_script   ($script_origin)"
+    echo "kind   : $script_kind"
+    [ -n "${review_notes:-}" ] && printf '%s' "$review_notes"
+    for shown_path in "$@"; do
+      echo
+      echo "---------- $shown_path ----------"
+      sgit show "$prefix$shown_path"
+    done
+    echo "======================================================"
+  } | $pager >&2
+  for shown_path in "$@"; do
+    local text
+    text="$(object_text "$prefix$shown_path")"
+    declares_read_only_text "$text" && continue
+    calls_etckeeper_commit_text "$text" ||
+      echo "WARNING: $shown_path never calls 'etckeeper commit'. /etc changes would stay uncommitted." >&2
+  done
+  if [ "$run_action" = "apply" ] && [ "$script_kind" = "NO UNDO SCRIPT" ]; then
+    echo "WARNING: this script has no $script_rel.undo and does not declare '# sysop: read-only'." >&2
+  fi
+  if [ "${#staged_files[@]}" -gt 0 ]; then
+    echo "Confirming a commit of:  ${staged_files[*]}" >&2
+  fi
+  printf 'Run %s as root? [y/N] ' "$run_script" >&2
+  read -r answer </dev/tty || true
+  case "$answer" in
+    y|Y|yes|YES) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Runs $run_script from $run_commit as root; log_file, run_stamp and
+# root_status are set.
+run_root_script() {
+  local name start
+  run_stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  name="$(basename "$run_script")"
+  mkdir -p "$RUNS_DIR"
+  log_file="$RUNS_DIR/$run_stamp-$name.log"
+  {
+    echo "action: $run_action"
+    echo "script: $run_script"
+    echo "commit: $(sgit log -1 --format='%h %s' "$run_commit")"
+    echo "blob:   $run_blob"
+    echo "kind:   $script_kind"
+    echo "user:   $(id -un)   started: $run_stamp"
+    echo "-----"
+  } | tee "$log_file" >&2
+  start=$SECONDS
+  # The snapshot is a commit, never the working tree, so what was reviewed and
+  # committed is exactly what runs. The pipeline's tee runs as the user, so the
+  # log is user-owned. sudo prompts on the tty even with stdin and stdout
+  # redirected.
+  set +e
+  sgit archive "$run_commit" -- . |
+    "$SUDO_BIN" bash -c "$ROOT_RUNNER" sysop-root "$run_script" "$ETC_DIR" 2>&1 |
+    tee -a "$log_file"
+  root_status=${PIPESTATUS[1]}
+  set -e
+  { echo "-----"; echo "exit: $root_status   duration: $((SECONDS - start))s"; } | tee -a "$log_file"
+}
+
+# The follow-up message for the user-mode agent: the script output and what to
+# do with it. sysop adds no judgement of its own.
+feedback_message() {
+  local lines
+  lines="$(wc -l < "$log_file")"
+  printf '[sysop --sudo] The root run finished. Action: %s. Script: %s (%s). Exit status: %s.\n' \
+    "$run_action" "$run_script" "$script_kind" "$root_status"
+  if [ "$lines" -le "$FEEDBACK_MAX_LINES" ]; then
+    printf 'Output (complete; log also at %s):\n' "$log_file"
+    cat "$log_file"
+  else
+    printf 'Output (last %s of %s lines; complete log, readable by you: %s):\n' "$FEEDBACK_MAX_LINES" "$lines" "$log_file"
+    tail -n "$FEEDBACK_MAX_LINES" "$log_file"
+  fi
+  if [ "$root_status" -eq 0 ]; then
+    if [ "$run_action" = "undo" ]; then
+      printf '\nThe undo of %s succeeded. You are the normal (non-root) agent again. Verify the rollback without root, correct the bundle accordingly and commit all changes at once. The user confirmed the run, so do not ask first. Do not copy secrets from the output into the docs.\n' "$script_rel"
+    else
+      printf '\nThe script succeeded. You are the normal (non-root) agent again. Verify the result without root, change the bundle accordingly (Resolution and Runs row, runbook, findings, log.md) and commit all changes at once. The user confirmed the run, so do not ask first. Do not copy secrets from the output into the docs.\n'
+    fi
+  else
+    printf '\nThe script FAILED. Do not change the scripts and do not hand over again. Diagnose from the output without root, record the failed run in the Resolution'"'"'s Runs table (bin/kb check needs a row for it), commit that, then suggest the next steps as a numbered list ending in a "Needs answer:" line.\n'
+  fi
+}
+
+sudo_mode() {
+  local continue_session=true explicit_session="" script_arg="" want_undo=false want_list=false arg
+  while [ "$#" -gt 0 ]; do
+    arg=$1; shift
+    case "$arg" in
+      --sudo) ;;
+      --no-continue) continue_session=false ;;
+      --list) want_list=true ;;
+      --session|-s) explicit_session="${1:-}"; shift || true ;;
+      --undo) want_undo=true ;;
+      -*) die "unknown option in sudo mode: $arg" 64 ;;
+      *) [ -z "$script_arg" ] || die "only one script at a time" 64; script_arg=$arg ;;
+    esac
+  done
+
+  scripts_in_git || die "scripts directory is not inside a git work tree: $SCRIPTS_DIR"
+  cd "$LOCALHOST_PROJECT"
+
+  if [ "$want_list" = true ]; then
+    list_root_scripts
+    exit 0
+  fi
+
+  { : </dev/tty; } 2>/dev/null || die "--sudo needs a terminal to ask for confirmation"
+
+  session_id="$explicit_session"
+  [ -n "$session_id" ] || { [ -s "$LAST_SESSION_FILE" ] && session_id="$(cat "$LAST_SESSION_FILE")"; } || true
+
+  staged_files=()
+  review_notes=""
+  local feedback_session="$session_id" apply_stamp="" apply_exit="" apply_session="" flavor="" line
+  local -a shown=()
+
+  if [ "$want_undo" = true ]; then
+    [ -z "$script_arg" ] || die "--undo takes no script name: it undoes the script applied last" 64
+    line="$(latest_undoable_apply || true)"
+    [ -n "$line" ] || die "nothing to undo: no applied script with an undo script is recorded"
+    IFS=$'\t' read -r apply_stamp _ script_rel run_commit run_blob apply_exit apply_session flavor <<<"$line"
+    undo_rel="$script_rel.undo"
+    sgit cat-file -e "$run_commit:./$undo_rel" 2>/dev/null ||
+      die "$undo_rel is missing in commit $run_commit"
+    run_action="undo"; run_script="$undo_rel"
+    script_kind="undo of $script_rel"
+    script_origin="applied $apply_stamp, exit $apply_exit, commit $(sgit rev-parse --short "$run_commit")"
+    [ "$apply_session" = "-" ] || feedback_session="$apply_session"
+    shown=("$undo_rel")
+    if [ "$(failed_undo_count "$apply_stamp")" -gt 0 ]; then
+      # The applied version of the undo already failed once, and fixing it in
+      # the repository would never help. Offer the current version instead,
+      # reviewed and committed like any other script.
+      [ "$apply_session" = "-" ] || session_id="$apply_session"
+      stage_session_files
+      [ -n "$(object_text ":./$undo_rel")" ] || die "$undo_rel is not in the scripts directory any more"
+      review_notes+="note   : an earlier run of this undo failed; showing its current version, not the applied one"$'\n'
+      confirm_root_run ":./" "${shown[@]}" || die "cancelled" 1
+      commit_staged_files "$undo_rel"
+      run_commit="$(sgit rev-parse HEAD)"
+    else
+      confirm_root_run "$run_commit:./" "${shown[@]}" || die "cancelled" 1
+    fi
+    run_blob="$(sgit rev-parse "$run_commit:./$undo_rel")"
+  else
+    run_action="apply"
+    resolve_apply_script "$script_arg"
+    stage_session_files
+    classify_apply_script
+    run_script="$script_rel"
+    shown=("$script_rel")
+    [ -z "$undo_rel" ] || shown+=("$undo_rel")
+    local earlier script_blob
+    script_blob="$(sgit rev-parse ":./$script_rel")"
+    earlier="$(earlier_apply "$script_rel" "$script_blob")"
+    [ -z "$earlier" ] || review_notes+="note   : this exact script was already applied at $earlier and not undone since"$'\n'
+    if [ "${#staged_files[@]}" -gt 1 ]; then
+      review_notes+="also   : committed with it: $(printf '%s ' "${staged_files[@]}")"$'\n'
+    fi
+    confirm_root_run ":./" "${shown[@]}" || die "cancelled" 1
+    commit_staged_files "$script_rel"
+    run_commit="$(sgit rev-parse HEAD)"
+    sgit cat-file -e "$run_commit:./$script_rel" || die "$script_rel is not in commit $run_commit"
+    run_blob="$(sgit rev-parse "$run_commit:./$script_rel")"
+  fi
+
+  run_root_script
+
+  if [ "$run_action" = "undo" ]; then
+    ledger_add "$run_stamp" undo "$apply_stamp" "$script_rel" "$run_commit" "$run_blob" "$root_status" "${feedback_session:--}"
+  else
+    case "$script_kind" in
+      "change script with undo") flavor=undoable ;;
+      read-only*) flavor=readonly ;;
+      *) flavor=none ;;
+    esac
+    ledger_add "$run_stamp" apply "$script_rel" "$run_commit" "$run_blob" "$root_status" "${session_id:--}" "$flavor"
+  fi
+
+  if [ "$continue_session" = false ] || [ -z "$feedback_session" ]; then
+    [ -n "$feedback_session" ] || echo "sysop: no sysop session to continue; log: $log_file" >&2
+    exit "$root_status"
+  fi
+
+  echo "sysop: continuing session $feedback_session with the result..." >&2
+  run_agent "$feedback_session" --session "$feedback_session" "$(feedback_message)"
+  [ "$root_status" -eq 0 ] && exit "$agent_status"
+  exit "$root_status"
+}
+
+# --- agent runs --------------------------------------------------------------
+
+# Runs `opencode run`, remembers the session it used, and records the scripts
+# the run created or changed. $1 session id if known (else ""), then the
+# arguments of `opencode run`. Sets agent_status.
+run_agent() {
+  local known_session=$1 before_file previous_session newest_session used_session
+  shift
+  before_file="$(mktemp)"
+  scripts_snapshot > "$before_file"
+  previous_session="$(read_newest_session)"
+
+  set +e
+  "$OPENCODE_BIN" run "$@"
+  agent_status=$?
+  set -e
+
+  # Remember the session this run used, so the next --answer/--sudo is
+  # unambiguous. On a failed run only record a session that was actually
+  # created or updated.
+  newest_session="$(read_newest_session)"
+  if [ -n "$newest_session" ] &&
+     { [ "$agent_status" -eq 0 ] || [ "$newest_session" != "$previous_session" ]; }; then
+    mkdir -p "$STATE_DIR"
+    printf '%s\n' "$newest_session" > "$LAST_SESSION_FILE"
+  fi
+
+  used_session="$known_session"
+  [ -n "$used_session" ] || { [ -s "$LAST_SESSION_FILE" ] && used_session="$(cat "$LAST_SESSION_FILE")"; } || true
+  record_session_scripts "$used_session" "$before_file"
+  rm -f "$before_file"
+}
+
+# --- main --------------------------------------------------------------------
+
+if [ "${1:-}" = "--version" ]; then
+  here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+  printf 'sysop %s\n' "$(cat "$here/../share/sysop/VERSION" 2>/dev/null || echo unknown)"
+  exit 0
+fi
+
+if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
+  usage
+  echo
+  exec "$OPENCODE_BIN" run --help
+fi
+
+if [ ! -x "$OPENCODE_BIN" ]; then
+  die "opencode executable not found: $OPENCODE_BIN"
+fi
+
+if [ ! -d "$LOCALHOST_PROJECT" ]; then
+  die "project directory not found: $LOCALHOST_PROJECT (create it with sysop-init <dir>, or set LOCALHOST_PROJECT)"
+fi
+
+if [ "$#" -eq 0 ]; then
+  usage >&2
+  exit 64
+fi
+
+if [ "$(id -u)" -eq 0 ]; then
+  die "run as your normal user; --sudo asks sudo itself"
+fi
+
+export AI_AGENT="$AGENT_NAME"
+
+for arg in "$@"; do
+  [ "$arg" = "--sudo" ] && sudo_mode "$@"
+done
+
+has_explicit_session=false
+explicit_session_id=""
+wants_answer=false
+wants_new=false
+has_continue=false
+previous_arg=""
+for arg in "$@"; do
+  case "$arg" in
+    --session=*|-s=*) has_explicit_session=true; explicit_session_id="${arg#*=}" ;;
+    --session|-s) has_explicit_session=true ;;
+    --answer) wants_answer=true ;;
+    --new) wants_new=true ;;
+    --continue|-c|--fork) has_continue=true ;;
+    *) if [ "$previous_arg" = "--session" ] || [ "$previous_arg" = "-s" ]; then explicit_session_id="$arg"; fi ;;
+  esac
+  previous_arg="$arg"
+done
+
+if [ "$wants_answer" = true ] && [ "$has_explicit_session" = false ] &&
+   [ ! -s "$LAST_SESSION_FILE" ]; then
+  die "--answer needs a previous sysop session; run a prompt first"
+fi
+
+# --answer without the answer text reads it from stdin when piped; with a
+# terminal it would just fail inside opencode, so explain the expected usage.
+if [ "$#" -eq 1 ] && [ "$1" = "--answer" ] && [ -t 0 ]; then
+  die '--answer needs the answer text, e.g. sysop --answer "your answer"' 64
+fi
+
+[ "$wants_new" = false ] || [ "$wants_answer" = false ] ||
+  die "--new starts a fresh session, --answer continues one: use only one of them" 64
+
+# Strip --answer and --new (OpenCode does not know --new) and, unless the caller named a session, resolve it to the
+# session sysop last used. Everything else is passed through verbatim.
+run_args=()
+# By default a prompt continues the session sysop last used; --new starts a
+# fresh one, and naming a session or using --continue/--fork also wins.
+if [ "$has_explicit_session" = false ] && [ "$has_continue" = false ] &&
+   { [ "$wants_answer" = true ] || { [ "$wants_new" = false ] && [ -s "$LAST_SESSION_FILE" ]; }; }; then
+  explicit_session_id="$(cat "$LAST_SESSION_FILE")"
+  run_args+=(--session "$explicit_session_id")
+fi
+for arg in "$@"; do
+  [ "$arg" = "--answer" ] && continue
+  [ "$arg" = "--new" ] && continue
+  run_args+=("$arg")
+done
+
+cd "$LOCALHOST_PROJECT"
+run_agent "$explicit_session_id" "${run_args[@]}"
+exit "$agent_status"

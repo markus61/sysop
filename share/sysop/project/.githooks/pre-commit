@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Validate the OKF bundle before every commit.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+make --no-print-directory check

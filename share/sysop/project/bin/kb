@@ -1,0 +1,333 @@
+#!/usr/bin/env bash
+# Token-efficient reader for the localhost OKF bundle.
+# Markdown is the default. JSON is only for scripts, never for reading.
+# Run: bin/kb help
+set -euo pipefail
+
+BUNDLE="${OKF_BUNDLE:-localhost}"
+
+usage() {
+    cat <<'EOF'
+Usage: bin/kb <command> [args]
+
+Read (Markdown, model-facing):
+  context [--full]              Print localhost.md, users/<login>.md and, if $AI_AGENT is set,
+                                agents/$AI_AGENT.md. Read first. Without --full the frontmatter
+                                and the "Verify" sections are left out (bin/kb read <file>).
+  index                         Print the bundle router (root index.md).
+  resolutions <query> [budget]  Like find, limited to concepts of type=Resolution.
+  find <query> [budget]         Budgeted section search. Default 600 tokens.
+                                Resolved findings are hidden unless a state flag says otherwise.
+  findings [tag ...]            List type=Finding concepts that carry all given tags
+                                (open, accepted, resolved, high, medium, low, an area).
+  explore <query> [budget]      Same, but allow one-hop link expansion.
+  read <path>                   Print one bundle file exactly.
+  sources <query> [budget]      Compact path:lines list of matching sections.
+
+State flags for find, explore, sources and text (anywhere after the command; the last one wins):
+  --no-resolved                 Hide resolved findings (the default).
+  --resolved                    Include resolved findings.
+  --only-resolved               Show only sections of resolved findings.
+
+Scripts only (JSON is the envelope, not the content):
+  json <query> [budget]         Raw search JSON.
+  text <query> [budget] [jq]    JSON selection piped back to Markdown.
+                                Default jq: .sources[].markdown
+
+Maintenance:
+  validate                      Validate the bundle.
+  check                         Check the links between findings, resolutions and runs:
+                                every resolved finding links its resolution and is listed in
+                                that resolution's "# Runs" table, every Resolution has a "# Runs"
+                                section (root scripts at least one run or "Not run yet"), and every
+                                run in the sysop ledger has its stamp in the resolution.
+  help                          This text.
+
+Env:
+  OKF_BUNDLE   Registry key or path. Default: localhost
+  AI_AGENT     Calling agent, e.g. sysop. Selects agents/$AI_AGENT.md in `context`.
+
+Examples:
+  bin/kb context
+  bin/kb find "camera green cast"
+  bin/kb find "dkms" --resolved
+  bin/kb sources "dkms" --only-resolved
+  bin/kb resolutions "boot units"
+  bin/kb findings open high
+  bin/kb read system/boot-performance.md
+  bin/kb text "boot 90 second" 600 '.sources[] | select(.relation=="direct") | .markdown'
+  bin/kb sources "vpn dispatcher"
+EOF
+}
+
+# Compact view of a bundle file: drops the frontmatter and the "# Verify"
+# section (headings inside code fences do not count).
+compact() {
+    awk '
+        NR == 1 && $0 == "---" { in_frontmatter = 1; next }
+        in_frontmatter { if ($0 == "---") in_frontmatter = 0; next }
+        /^```/ { in_fence = !in_fence }
+        !in_fence && /^# / { skipping = ($0 == "# Verify") }
+        !skipping { print }
+    '
+}
+
+# Text of the "# <heading>" section of a concept file (up to the next "# " line).
+section() {
+    awk -v heading="# $2" '$0 == heading { on = 1; next } /^# / { on = 0 } on' "$1"
+}
+
+# Frontmatter value of a one-line key.
+frontmatter() {
+    sed -n "s/^$2: //p" "$1" | head -1
+}
+
+# Links between findings, resolutions and runs (see "check" in usage).
+check_links() {
+    local root errors=0 file rel id name tags runs resolution_file resolution_link ledger stamp action ledger_name
+    root="$(bundle_root)"
+    fail() { echo "kb check: $*" >&2; errors=$((errors + 1)); }
+
+    for file in "$root"/resolutions/*.md; do
+        [[ "$(basename "$file")" == index.md ]] && continue
+        [[ "$(frontmatter "$file" type)" == Resolution ]] || continue
+        rel="resolutions/$(basename "$file")"
+        runs="$(section "$file" Runs)"
+        if [[ -z "${runs//[[:space:]]/}" ]]; then
+            fail "$rel: no non-empty '# Runs' section"
+            continue
+        fi
+        tags="$(frontmatter "$file" tags)"
+        if [[ "$tags" == *root* ]] && ! grep -qE '^\| *20[0-9]{2}-' <<<"$runs" && ! grep -qi 'not run yet' <<<"$runs"; then
+            fail "$rel: root script has no run row in '# Runs' (add one, or write 'Not run yet')"
+        fi
+    done
+
+    for file in "$root"/findings/*.md; do
+        [[ "$(basename "$file")" == index.md ]] && continue
+        id="$(basename "$file" .md)"
+        tags="$(sed -n 's/^tags: \[\(.*\)\]$/\1/p' "$file" | tr -d ' ')"
+        [[ ",$tags," == *",resolved,"* ]] || continue
+        mapfile -t resolution_links < <(section "$file" Resolution | grep -oE '\(/resolutions/[^)#]+\.md\)' | tr -d '()' | sort -u)
+        if [[ ${#resolution_links[@]} -eq 0 ]]; then
+            fail "findings/$id.md: resolved, but its Resolution links no resolution (/resolutions/<name>.md)"
+        fi
+        for resolution_link in "${resolution_links[@]}"; do
+            resolution_file="$root$resolution_link"
+            if [[ ! -f "$resolution_file" ]]; then
+                fail "findings/$id.md: Resolution links $resolution_link, which does not exist"
+            elif ! section "$resolution_file" Runs | grep -qF "(/findings/$id.md)"; then
+                fail "${resolution_link#/}: '# Runs' does not link the finding it resolved (/findings/$id.md)"
+            fi
+        done
+    done
+
+    ledger="${SYSOP_LEDGER:-$HOME/.local/state/sysop/applied.tsv}"
+    if [[ -f "$ledger" ]]; then
+        while IFS=$'\t' read -r stamp action name ledger_name _; do
+            [[ "$action" == undo ]] && name="$ledger_name"
+            resolution_file="$root/resolutions/$name.md"
+            if [[ ! -f "$resolution_file" ]]; then
+                fail "ledger $stamp ($action $name): no concept resolutions/$name.md"
+            elif ! section "$resolution_file" Runs | grep -qF "$stamp"; then
+                fail "resolutions/$name.md: '# Runs' has no row for ledger entry $stamp ($action)"
+            fi
+        done <"$ledger"
+    fi
+
+    if [[ $errors -gt 0 ]]; then
+        echo "kb check: $errors problem(s)" >&2
+        return 1
+    fi
+    echo "kb check: findings, resolutions and runs are linked"
+}
+
+need_arg() {
+    if [[ $# -lt 1 || -z "${1:-}" ]]; then
+        echo "kb: missing argument. Run: bin/kb help" >&2
+        exit 2
+    fi
+}
+
+bundle_root() {
+    okn list --json "$BUNDLE" | jq -r .root
+}
+
+# Finding paths (relative to the bundle root) that carry the "resolved" tag, as a JSON array.
+resolved_paths() {
+    local finding_file tags
+    for finding_file in "$(bundle_root)"/findings/*.md; do
+        [[ "$(basename "$finding_file")" == index.md ]] && continue
+        tags="$(sed -n 's/^tags: \[\(.*\)\]$/\1/p' "$finding_file" | tr -d ' ')"
+        if [[ ",$tags," == *",resolved,"* ]]; then
+            printf '%s\n' "findings/$(basename "$finding_file")"
+        fi
+    done | jq -R . | jq -s .
+}
+
+# Split state flags from the other arguments: sets $state (hide|include|only)
+# and the array $args. The last flag wins.
+state=hide
+args=()
+parse_state_flags() {
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            --resolved) state=include ;;
+            --only-resolved) state=only ;;
+            --no-resolved) state=hide ;;
+            *) args+=("$arg") ;;
+        esac
+    done
+}
+
+# search <markdown|json> <query> <budget> [okn flags...]
+# okn cannot exclude a tag, so hiding drops the resolved findings from okn's
+# JSON. The budget and the limit grow by what was dropped (at most twice), so
+# the hits that remain still fill the budget.
+search() {
+    local format="$1" query="$2" budget="$3"
+    shift 3
+    case "$state" in
+        include) okn search "$BUNDLE" "$query" --budget "$budget" "$@" --format "$format" ;;
+        only) okn search "$BUNDLE" "$query" --budget "$budget" "$@" --format "$format" --filter tag=resolved ;;
+        hide)
+            local drop try_budget="$budget" try_limit=12 json dropped_count dropped_tokens round
+            drop="$(resolved_paths)"
+            for round in 1 2 3; do
+                json="$(okn search "$BUNDLE" "$query" --budget "$try_budget" --limit "$try_limit" "$@" --format json)"
+                read -r dropped_count dropped_tokens < <(jq -r --argjson drop "$drop" '
+                    [.sources[] | select(.path as $p | $drop | index($p))]
+                    | "\(length) \(map(.estimatedTokens) | add // 0)"' <<<"$json")
+                [[ "$dropped_count" -eq 0 || "$round" -eq 3 ]] && break
+                try_budget=$((try_budget + dropped_tokens))
+                try_limit=$((try_limit + dropped_count))
+            done
+            jq --argjson drop "$drop" --argjson budget "$budget" '
+                .sources |= map(select(.path as $p | $drop | index($p) | not))
+                | .estimatedTokens = ([.sources[].estimatedTokens] | add // 0)
+                | .budget = $budget' <<<"$json" \
+                | if [[ "$format" == json ]]; then cat; else render_markdown; fi
+            ;;
+    esac
+}
+
+# Markdown rendering of okn's JSON, in the layout of `okn search`.
+render_markdown() {
+    jq -r '
+        "# Open Knowledge Context\n",
+        "Query: \(.query)",
+        "Root: `\(.root)`",
+        "Revision: `\(.revision.indexSha256)` (OKF \(.revision.specVersion))",
+        "Context: \(.estimatedTokens) / \(.budget) estimated tokens",
+        "Sources: \(.sources | length)",
+        "Validation issues: \(.issues | length)\n",
+        (.sources | to_entries[] |
+            "## \(.key + 1). \(.value.heading)\n",
+            "Source: `\(.value.path):\(.value.lineStart)-\(.value.lineEnd)`",
+            "Locator: `\(.value.locator)`",
+            "Relation: `\(.value.relation)`",
+            (.value.score * 100 | round) as $cents
+            | "Score: `\($cents / 100 | floor).\($cents % 100 | tostring | if length < 2 then "0" + . else . end)`\n",
+            "\(.value.markdown)\n")' | sed '$ { /^$/ d }'
+}
+
+cmd="${1:-}"
+shift || true
+
+case "$cmd" in
+    context)
+        view=compact
+        [[ "${1:-}" == "--full" ]] && view=cat
+        login="$(id -un)"
+        okn get "$BUNDLE" localhost.md | $view
+        printf '\n'
+        if ! okn get "$BUNDLE" "users/$login.md" 2>/dev/null | $view; then
+            echo "kb: no users/$login.md yet. Create it (see users/index.md) once you learn user facts." >&2
+        fi
+        # AI_AGENT names the calling agent and selects agents/<AI_AGENT>.md. It
+        # ends up in a path, so accept plain names only. A missing file is
+        # normal (OpenCode sets AI_AGENT=opencode on its own), so stay silent.
+        if [[ -n "${AI_AGENT:-}" ]]; then
+            if [[ ! "$AI_AGENT" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+                echo "kb: ignoring invalid AI_AGENT value: $AI_AGENT" >&2
+            elif agent_doc="$(okn get "$BUNDLE" "agents/$AI_AGENT.md" 2>/dev/null)"; then
+                printf '\n'
+                printf '%s\n' "$agent_doc" | $view
+            fi
+        fi
+        ;;
+    index)
+        exec okn get "$BUNDLE"
+        ;;
+    resolutions)
+        need_arg "$@"
+        exec okn search "$BUNDLE" "$1" --budget "${2:-600}" --no-expand --filter type=Resolution
+        ;;
+    find)
+        parse_state_flags "$@"
+        need_arg "${args[@]}"
+        search markdown "${args[0]}" "${args[1]:-600}" --no-expand
+        ;;
+    findings)
+        # State and severity are tags of the type=Finding concepts. Every
+        # argument is a tag that must be present, e.g.: findings open high
+        for finding_file in "$(bundle_root)"/findings/*.md; do
+            [[ "$(basename "$finding_file")" == index.md ]] && continue
+            tags="$(sed -n 's/^tags: \[\(.*\)\]$/\1/p' "$finding_file" | tr -d ' ')"
+            matches_all=1
+            for wanted_tag in "$@"; do
+                [[ ",$tags," == *",$wanted_tag,"* ]] || matches_all=0
+            done
+            if [[ $matches_all -eq 1 ]]; then
+                title="$(sed -n 's/^title: //p' "$finding_file")"
+                IFS=, read -r _ state severity area <<<"$tags"
+                # Sort key: open first, then high severity first.
+                case "$state" in open) state_rank=1 ;; accepted) state_rank=2 ;; *) state_rank=3 ;; esac
+                case "$severity" in high) severity_rank=1 ;; medium) severity_rank=2 ;; *) severity_rank=3 ;; esac
+                printf '%s%s %-9s %-6s %-12s %-40s %s\n' "$state_rank" "$severity_rank" \
+                    "$state" "$severity" "$area" "$(basename "$finding_file" .md)" "$title"
+            fi
+        done | sort | cut -d' ' -f2-
+        ;;
+    explore)
+        parse_state_flags "$@"
+        need_arg "${args[@]}"
+        search markdown "${args[0]}" "${args[1]:-600}"
+        ;;
+    read)
+        need_arg "$@"
+        exec okn get "$BUNDLE" "$1"
+        ;;
+    sources)
+        parse_state_flags "$@"
+        need_arg "${args[@]}"
+        search json "${args[0]}" "${args[1]:-600}" --no-expand \
+            | jq -r '.sources
+                | unique_by([.path, .lineStart, .lineEnd, .heading])[]
+                | "\(.path):\(.lineStart)-\(.lineEnd)  \(.heading)"'
+        ;;
+    json)
+        need_arg "$@"
+        exec okn search "$BUNDLE" "$1" --budget "${2:-600}" --no-expand --format json
+        ;;
+    text)
+        parse_state_flags "$@"
+        need_arg "${args[@]}"
+        search json "${args[0]}" "${args[1]:-600}" --no-expand \
+            | jq -r "${args[2]:-.sources[].markdown}"
+        ;;
+    validate)
+        exec okn validate "$BUNDLE"
+        ;;
+    check)
+        check_links
+        ;;
+    help|-h|--help)
+        usage
+        ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac

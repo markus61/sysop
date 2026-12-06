@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# Create or refresh a sysop project: the git repository for one machine with
+# AGENTS.md, INIT.md, bin/kb, scripts/ and the OKF bundle that agents read.
+#
+# Usage:
+#   sysop-init [DIR]                create DIR (default ~/src/localhost); never overwrites
+#   sysop-init --update [DIR]       refresh the files that belong to the package
+#   sysop-init --no-register ...    do not touch ~/.config/sysop/project or the okn registry
+#   sysop-init --no-git ...         do not run git init, commit, or set the hooks path
+#
+# Managed files, copied again by --update (review the result with git diff):
+#   AGENTS.md, INIT.md, Makefile, bin/kb, .githooks/, bundle/agents/opencode.md,
+#   bundle/agents/sysop.md, bundle/documentation/install.md,
+#   bundle/documentation/sysop.md.
+# Everything else is seeded once and never overwritten (it holds this machine's
+# facts): the rest of the bundle, opencode.jsonc, scripts/.
+set -euo pipefail
+
+here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+share="${SYSOP_SHARE:-$here/../share/sysop}"
+[[ -d $share/project ]] || { echo "sysop-init: package data not found: $share" >&2; exit 1; }
+version="$(cat "$share/VERSION" 2>/dev/null || echo unknown)"
+
+update=false register=true use_git=true target=""
+while (( $# )); do
+    case "$1" in
+        --update) update=true ;;
+        --no-register) register=false ;;
+        --no-git) use_git=false ;;
+        -h|--help) sed -n '2,/^set -e/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+        -*) echo "sysop-init: unknown option: $1" >&2; exit 64 ;;
+        *) [[ -z $target ]] || { echo "sysop-init: one directory only" >&2; exit 64; }; target="$1" ;;
+    esac
+    shift
+done
+target="${target:-$HOME/src/localhost}"
+if [[ $update == true && ! -f $target/AGENTS.md ]]; then
+    echo "sysop-init: $target is not a sysop project (no AGENTS.md). Run without --update first." >&2
+    exit 1
+fi
+mkdir -p "$target"
+target="$(cd "$target" && pwd)"
+
+sysop_bin="$here/sysop"
+[[ -x $sysop_bin ]] || sysop_bin="$(command -v sysop || echo "$HOME/.local/bin/sysop")"
+
+subst() {
+    sed -e "s|@SCRIPTS_DIR@|$target/scripts|g" \
+        -e "s|@SYSOP_BIN@|$sysop_bin|g" \
+        -e "s|@VERSION@|$version|g" \
+        -e "s|@DATE@|$(date +%F)|g" \
+        -e "s|@STAMP@|$(date -u +%Y-%m-%dT%H:%M:%SZ)|g"
+}
+
+created=0 refreshed=0 kept=0 differs=0
+
+# put <source> <destination> <managed|seed>
+# The source goes through subst. An existing destination is only replaced for
+# managed files with --update.
+put() {
+    local src=$1 dst=$2 kind=$3 new
+    mkdir -p "$(dirname "$dst")"
+    new="$(mktemp)"
+    subst < "$src" > "$new"
+    if [[ ! -e $dst ]]; then
+        install -m "$(stat -c %a "$src")" "$new" "$dst"
+        created=$((created + 1)); echo "created   $dst"
+    elif cmp -s "$new" "$dst"; then
+        kept=$((kept + 1))
+    elif [[ $kind == managed && $update == true ]]; then
+        install -m "$(stat -c %a "$src")" "$new" "$dst"
+        refreshed=$((refreshed + 1)); echo "refreshed $dst"
+    else
+        differs=$((differs + 1))
+        echo "differs   $dst (kept; --update replaces it)"
+    fi
+    rm -f "$new"
+}
+
+echo "== project: $target"
+while IFS= read -r -d '' file; do
+    rel="${file#"$share/project/"}"
+    case "$rel" in
+        opencode.jsonc.in) put "$file" "$target/opencode.jsonc" seed ;;
+        scripts/*) put "$file" "$target/$rel" seed ;;
+        *) put "$file" "$target/$rel" managed ;;
+    esac
+done < <(find "$share/project" -type f -print0 | sort -z)
+chmod +x "$target/bin/kb" "$target/.githooks/pre-commit"
+[[ -e $target/CLAUDE.md || -L $target/CLAUDE.md ]] || ln -s AGENTS.md "$target/CLAUDE.md"
+
+while IFS= read -r -d '' file; do
+    rel="${file#"$share/bundle/"}"
+    case "$rel" in
+        agents/opencode.md|agents/sysop.md|documentation/install.md|documentation/sysop.md) kind=managed ;;
+        *) kind=seed ;;
+    esac
+    put "$file" "$target/bundle/$rel" "$kind"
+done < <(find "$share/bundle" -type f -print0 | sort -z)
+
+echo "== $created created, $refreshed refreshed, $kept unchanged, $differs differ"
+
+if [[ $use_git == true ]]; then
+    [[ -d $target/.git ]] || { git init -q "$target"; echo "git init  $target"; }
+    git -C "$target" config core.hooksPath .githooks
+    if [[ $update == false ]] && ! git -C "$target" rev-parse --verify -q HEAD >/dev/null; then
+        git -C "$target" add -A
+        # The hook runs make check, which reads the bundle through the okn registry; point it at this one.
+        if OKF_BUNDLE="$target/bundle" git -C "$target" commit -q -m "Initialize from sysop $version"; then
+            echo "committed initial import in $target"
+        else
+            echo "note: could not commit (set git user.name and user.email, then commit)"
+        fi
+    fi
+fi
+
+if [[ $register == true && $update == false ]]; then
+    config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/sysop"
+    if [[ ! -s $config_dir/project ]]; then
+        mkdir -p "$config_dir"
+        printf '%s\n' "$target" > "$config_dir/project"
+        echo "registered $target as the sysop project ($config_dir/project)"
+    elif [[ $(head -n 1 "$config_dir/project") != "$target" ]]; then
+        echo "note: $config_dir/project points to $(head -n 1 "$config_dir/project"); sysop uses that, or set LOCALHOST_PROJECT=$target"
+    fi
+    if command -v okn >/dev/null; then
+        if okn registry list 2>/dev/null | awk '$1 == "localhost" {found = 1} END {exit !found}'; then
+            echo "okn: bundle key 'localhost' already exists (okn registry list); bin/kb reads that one"
+        else
+            okn connect "$target/bundle" --as localhost >/dev/null && echo "okn: connected $target/bundle as 'localhost'"
+        fi
+    fi
+fi
+
+missing=()
+for tool in git make jq okn opencode; do
+    command -v "$tool" >/dev/null || missing+=("$tool")
+done
+if (( ${#missing[@]} )); then
+    echo "missing tools: ${missing[*]} (okn: https://openknowledge.sh, opencode: https://opencode.ai)"
+fi
+command -v etckeeper >/dev/null ||
+    echo "note: etckeeper is not installed. Root scripts commit /etc with it when present; INIT.md step 5 adds a script that installs it."
+
+if [[ $update == false ]]; then
+    cat <<EOF
+
+Next:
+  cd $target
+  make check
+  sysop "Follow INIT.md and document this machine"     # or start opencode here
+EOF
+fi
