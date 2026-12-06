@@ -263,6 +263,8 @@ before writing the rest: finish steps 3 and 4 first, mark the gaps as
    (reproducibility is the goal of this repository).
 6. Do not commit until the user has verified the result. Then commit the bundle
    and the scripts, both in this repository (scripts only under `scripts/`).
+   Exception: whenever sysop changes the machine, commit the corresponding
+   documentation changes without asking, as `AGENTS.md` requires.
 
 ## Done when
 

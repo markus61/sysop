@@ -20,8 +20,8 @@ Use them instead of probing the system. Never run `ls -la ~` or similar broad li
 ## Documentation
 
 - Read existing docs before changing anything. Docs may be partial or stale: verify against the live system and update them.
-- When the user confirms a change, list the documentation updates and ask before writing them.
-  Exception: after a root run that the user confirmed with `sysop --sudo`, the agent updates the bundle and commits at once, without asking ([Agent sysop](bundle/agents/sysop.md), "After the root run").
+- For changes not made by sysop, list the documentation updates and ask before writing them when the user confirms a change.
+- Whenever sysop changes the machine, including an apply or undo, verify the result, update all corresponding bundle documentation and the log, then commit those documentation changes without asking. After a successful run, document the resulting state; after a failed run, record the run and document any actual state changes without claiming the intended change succeeded ([Agent sysop](bundle/agents/sysop.md), "After the root run").
 - Keep instructions concise and specific to local system administration. Place OKF documents (latest version `okn validate` supports) under `bundle/`. Validate with `make check` (OKF validation, `bin/kb` syntax and `bin/kb check`).
 
 ### Token-efficient retrieval
@@ -47,6 +47,7 @@ The script that changes `/etc` commits it itself. No etckeeper command is ever l
 
 `sudo` needs a password, and an agent never types it. Whether an agent can get a root command executed at all depends on how it was started, so the way to run the script is in `bundle/agents/$AI_AGENT.md`, section "Root steps" ([opencode](bundle/agents/opencode.md), [sysop](bundle/agents/sysop.md)). Without an agent file, or when the way it describes fails, ask the user to run `sudo bash <script>`. For anything requiring root:
 
+- Before every machine change, check whether this environment can be rebooted: check for `systemctl` or `reboot` and the session's documented privilege path. Do not trigger a reboot just to test capability, or reboot without the user's approval.
 - Diagnose without root first (read-only commands, `apt-get -s` dry runs, `systemctl --user`, `journalctl --user`).
 - Put root steps in an idempotent script in `scripts/` (flat, next to the data files it reads from its own directory): `set -euo pipefail`, refuse to run if not root, run `etckeeper commit` first for changes already pending in `/etc` (so reverting the script's own commit is clean) and again at the end for its own changes (each guarded by `if etckeeper unclean`), document it as a `type: Resolution` concept in `bundle/resolutions/` and link that from the runbook. Every Resolution has a `# Runs` section: add a row for every run and undo (date, how, scripts commit, exit status, sysop ledger stamp, the finding it resolved), and say "Not run yet" before the first run. `bin/kb check` fails when a root script has no run row or when the sysop ledger holds a run the resolution doesn't list. Run it the way your agent file says.
 - Give every change script a companion `<script>.undo` that reverses it, and point the runbook's Rollback section at it.
