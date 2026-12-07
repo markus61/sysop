@@ -5,6 +5,7 @@
 #    /var/lib/sysop-state, both sysop:sysop, setgid, group-writable
 #  - password file for the OpenCode server (random, never printed), readable by
 #    group sysop so that members can talk to the server
+#  - git trusts the project system-wide (safe.directory), the repository is group-shared
 #  - the user who ran sudo joins group sysop
 #  - the units sysop-opencode.service (started when opencode is installed) and
 #    sysop-okn-view.service (started when okn and the project's bundle exist) are enabled
@@ -22,6 +23,21 @@ if [ "$1" = configure ]; then
     install -d -o sysop -g sysop -m 710 "$home" "$home/.config" "$home/.config/sysop"
     install -d -o sysop -g sysop -m 2775 /usr/local/share/sysop
     install -d -o sysop -g sysop -m 2770 /var/lib/sysop-state
+
+    # Every account in group sysop runs git in the project: trust it system-wide
+    # (otherwise git fails with "dubious ownership") and keep the repository
+    # group-shared (setgid directories, group-writable), also an existing one.
+    if command -v git >/dev/null 2>&1; then
+        if ! git config --system --get-all safe.directory 2>/dev/null | grep -qxF /usr/local/share/sysop; then
+            git config --system --add safe.directory /usr/local/share/sysop
+        fi
+        if [ -d /usr/local/share/sysop/.git ]; then
+            git -C /usr/local/share/sysop config core.sharedRepository group
+            chgrp -R sysop /usr/local/share/sysop || true
+            chmod -R g+rwX /usr/local/share/sysop || true
+            find /usr/local/share/sysop -type d -exec chmod g+s {} + || true
+        fi
+    fi
 
     env_file="$home/.config/sysop/server.env"
     if [ ! -e "$env_file" ]; then

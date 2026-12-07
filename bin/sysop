@@ -214,6 +214,20 @@ sgit() { git -C "$SCRIPTS_DIR" "$@"; }
 
 scripts_in_git() { [ -d "$SCRIPTS_DIR" ] && sgit rev-parse --is-inside-work-tree >/dev/null 2>&1; }
 
+# Says why the scripts directory is unusable, with the fix, instead of git's silent failure.
+die_scripts_not_in_git() {
+  local err
+  [ -d "$SCRIPTS_DIR" ] || die "scripts directory not found: $SCRIPTS_DIR (see --sysop-path)"
+  err="$(sgit rev-parse --is-inside-work-tree 2>&1 >/dev/null || true)"
+  case "$err" in
+    *"dubious ownership"*)
+      die "git refuses $SCRIPTS_DIR (dubious ownership). Fix, once, as root: git config --system --add safe.directory $SYSOP_PATH   (or, for you only: git config --global --add safe.directory $SYSOP_PATH)" ;;
+    *"not a git repository"*)
+      die "scripts directory is not inside a git work tree: $SCRIPTS_DIR (run sysop-init in the project, or git init)" ;;
+    *) die "cannot use $SCRIPTS_DIR as a git work tree: ${err:-unknown error}" ;;
+  esac
+}
+
 read_newest_session() {
   if ! command -v jq >/dev/null 2>&1; then
     return 0
@@ -656,7 +670,7 @@ sudo_mode() {
     esac
   done
 
-  scripts_in_git || die "scripts directory is not inside a git work tree: $SCRIPTS_DIR"
+  scripts_in_git || die_scripts_not_in_git
   cd "$SYSOP_PATH"
 
   if [ "$want_list" = true ]; then

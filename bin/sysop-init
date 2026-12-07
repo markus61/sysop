@@ -112,6 +112,15 @@ echo "== $created created, $refreshed refreshed, $kept unchanged, $differs diffe
 if [[ $use_git == true ]]; then
     [[ -d $target/.git ]] || { git init -q --shared=group "$target"; echo "git init  $target"; }
     git -C "$target" config core.hooksPath .githooks
+    # Group-shared repository: every account in the owning group may commit.
+    if [[ -n $(stat -c %G "$target" 2>/dev/null) && $(stat -c %G "$target") == sysop ]]; then
+        git -C "$target" config core.sharedRepository group
+        find "$target" -type d -exec chmod g+rws {} + 2>/dev/null || true
+        if [[ $(id -u) -eq 0 ]] && ! git config --system --get-all safe.directory 2>/dev/null | grep -qxF "$target"; then
+            git config --system --add safe.directory "$target"
+            echo "git       safe.directory $target (system-wide)"
+        fi
+    fi
     if [[ $update == false ]] && ! git -C "$target" rev-parse --verify -q HEAD >/dev/null; then
         git -C "$target" add -A
         # The hook runs make check, which reads the bundle through the okn registry; point it at this one.

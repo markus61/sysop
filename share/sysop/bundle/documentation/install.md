@@ -69,6 +69,7 @@ model login is done for you:
 - account `sysop` (system user, no login, locked), home `/var/lib/sysop`;
 - `/usr/local/share/sysop` (project) and `/var/lib/sysop-state` (ledger, sessions),
   owned `sysop:sysop`, setgid, group-writable;
+- git trusts the project system-wide (`git config --system --add safe.directory /usr/local/share/sysop`; without it git fails with "dubious ownership" for every account except the owner) and an existing project repository is made group-shared (`core.sharedRepository=group`, group `sysop`, setgid directories, group-writable; without it `sysop --sudo` fails with `index.lock: Permission denied`);
 - password file `/var/lib/sysop/.config/sysop/server.env` (random, mode 640 `sysop:sysop`,
   never printed; members of group `sysop` can read it, `sysop` needs that to talk
   to the server);
@@ -91,6 +92,14 @@ Still to do by hand, as root:
 copy `<prefix>/share/sysop/systemd/sysop-opencode.service` to
 `/etc/systemd/system/` (adapt `User=`, paths and `PATH` for another project
 directory), then `systemctl daemon-reload` and `systemctl enable --now sysop-opencode.service`.
+Also set `git config --system --add safe.directory /usr/local/share/sysop` and, in
+the project, `git config core.sharedRepository group` (`sysop-init` does the latter,
+and the former when run as root); the project directories must be group `sysop`,
+setgid and group-writable.
+
+Whatever the install method, a user added to group `sysop` must log in again
+(`sg sysop -c "sysop --sudo"` works until then) and use `SYSOP_STATE_DIR=/var/lib/sysop-state`
+(the default of `sysop` and `kb`).
 
 Check: `systemctl status sysop-opencode.service` and `ss -ltn | grep :4096`.
 `/` serves the web UI without a password; every `/api` request needs it.
@@ -118,6 +127,13 @@ overwrites a file.
 The skeleton has a stub `bundle/localhost.md`; the agent that finds it runs
 `INIT.md`, which scans the machine read-only and writes inventories, findings and
 the purpose draft.
+
+# Troubleshooting
+
+| Message | Cause and fix |
+|---------|---------------|
+| `sysop: git refuses ... (dubious ownership)` | The project belongs to another account and git does not trust it. As root: `git config --system --add safe.directory /usr/local/share/sysop` (the `.deb` does this). |
+| `fatal: Unable to create '.../.git/index.lock': Permission denied` | The login session lacks group `sysop` (joined after login) or the repository is not group-writable. Log in again or use `sg sysop -c "sysop --sudo"`; as root `chgrp -R sysop`, `chmod -R g+rwX`, `find -type d -exec chmod g+s`, `git config core.sharedRepository group` in the project. |
 
 # Update
 
