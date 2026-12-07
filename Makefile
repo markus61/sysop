@@ -64,6 +64,7 @@ deb:
 	sed 's/@VERSION@/$(VERSION)/' packaging/control.in > $(DEBROOT)/DEBIAN/control
 	install -m 755 packaging/postinst packaging/prerm packaging/postrm $(DEBROOT)/DEBIAN/
 	install -D -m 644 share/sysop/systemd/sysop-opencode.service $(DEBROOT)/usr/lib/systemd/system/sysop-opencode.service
+	install -D -m 644 share/sysop/systemd/sysop-okn-view.service $(DEBROOT)/usr/lib/systemd/system/sysop-okn-view.service
 	mkdir -p dist
 	dpkg-deb --root-owner-group --build $(DEBROOT) dist/sysop_$(VERSION)_all.deb
 	@echo dist/sysop_$(VERSION)_all.deb

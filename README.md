@@ -31,6 +31,8 @@ belong to, and an agent writes them in that machine's project.
     cd /usr/local/share/sysop && make check
     sysop "Follow INIT.md and document this machine"
 
+New here? Read [`getting-started.md`](share/sysop/bundle/documentation/getting-started.md).
+
 Details, requirements, system-wide and `.deb` installs, update and uninstall:
 [`share/sysop/bundle/documentation/install.md`](share/sysop/bundle/documentation/install.md)
 (`sysop-init` copies it into every project as `bundle/documentation/install.md`).
@@ -45,9 +47,9 @@ Building and changing the package (layout, make targets, `.deb`, release checkli
 | `bin/sysop` | The wrapper. Settings by environment: `SYSOP_PATH` (or `--sysop-path`), `OKF_BUNDLE`, `SYSOP_STATE_DIR`, `SYSOP_SCRIPTS_DIR`, `OPENCODE_BIN`, `SUDO_BIN`, `SYSOP_ETC_DIR`. |
 | `bin/sysop-init` | Creates and updates a project (`--update`, `--no-register`, `--no-git`). |
 | `bin/kb` | The bundle reader and checker, installed system-wide next to `sysop`. |
-| `share/sysop/systemd/` | `sysop-opencode.service`, the OpenCode server unit (the `.deb` installs and enables it, see `install.md`). |
+| `share/sysop/systemd/` | `sysop-opencode.service` and `sysop-okn-view.service`, the OpenCode server and bundle viewer units (the `.deb` installs and enables it, see `install.md`). |
 | `share/sysop/project/` | `AGENTS.md`, `INIT.md`, `Makefile`, `opencode.jsonc.in`, the pre-commit hook, `scripts/README.md`. |
-| `share/sysop/bundle/` | Skeleton bundle: router, stub `localhost.md`, agent rules (`opencode`, `sysop`), empty indexes for users, findings and resolutions, and the documentation pages (`install`, `kb`, `okn`, `sysop`). |
+| `share/sysop/bundle/` | Skeleton bundle: router, stub `localhost.md`, agent rules (`opencode`, `sysop`), empty indexes for users, findings and resolutions, and the documentation pages (`getting-started`, `install`, `kb`, `okn`, `sysop`). |
 | `share/sysop/VERSION` | Package version. |
 | `tests/run.sh` | Smoke test (`make test`) in a temporary `HOME`. |
 | `packaging/control.in` | Debian control file for `make deb`. |

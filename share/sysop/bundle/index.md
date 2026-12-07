@@ -11,6 +11,6 @@ Read first: [localhost](localhost.md) (machine facts), the file for your login i
 * [Agents](agents/) - Per-agent rules, selected with the `AI_AGENT` environment variable.
 * [Findings](findings/) - One `type: Finding` concept per issue found on the machine, with state and severity as tags. List them with `kb findings [tag ...]`.
 * [Resolutions](resolutions/) - One `type: Resolution` concept per script in the `scripts/` directory of this repository (not part of the bundle) that changes or scans the machine, with its runs. Search only resolutions: `kb resolutions "<query>"`.
-* [Documentation](documentation/) - `type: Documentation` for the human reader: installing the sysop package and the `sysop` wrapper.
+* [Documentation](documentation/) - `type: Documentation` for the human reader: getting started, installing the sysop package and the `sysop` wrapper.
 
 `INIT.md` adds the sections for this machine (Hardware, System, Network) and their lines here.

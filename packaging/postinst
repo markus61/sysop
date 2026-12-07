@@ -6,7 +6,8 @@
 #  - password file for the OpenCode server (random, never printed), readable by
 #    group sysop so that members can talk to the server
 #  - the user who ran sudo joins group sysop
-#  - the unit sysop-opencode.service is enabled, and started when opencode is installed
+#  - the units sysop-opencode.service (started when opencode is installed) and
+#    sysop-okn-view.service (started when okn and the project's bundle exist) are enabled
 # Nothing is removed on uninstall: the account's home holds credentials and state.
 set -e
 
@@ -43,7 +44,10 @@ if [ "$1" = configure ]; then
 
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload || true
-        systemctl enable sysop-opencode.service >/dev/null 2>&1 || true
+        systemctl enable sysop-opencode.service sysop-okn-view.service >/dev/null 2>&1 || true
+        if [ -x /usr/local/bin/okn ] && [ -d /usr/local/share/sysop/bundle ]; then
+            systemctl restart sysop-okn-view.service || true
+        fi
         if [ -x /usr/local/bin/opencode ]; then
             systemctl restart sysop-opencode.service || true
         else

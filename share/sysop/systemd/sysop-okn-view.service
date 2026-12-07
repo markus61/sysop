@@ -1,0 +1,21 @@
+[Unit]
+Description=OpenKnowledge viewer for the sysop bundle
+After=network.target
+ConditionPathExists=/usr/local/bin/okn
+ConditionPathExists=/usr/local/share/sysop/bundle
+
+[Service]
+Type=simple
+User=sysop
+WorkingDirectory=/usr/local/share/sysop/bundle
+Environment=HOME=/var/lib/sysop
+ExecStart=/usr/local/bin/okn view --no-browser --host 127.0.0.1 --port 9999 /usr/local/share/sysop/bundle
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/sysop
+
+[Install]
+WantedBy=multi-user.target

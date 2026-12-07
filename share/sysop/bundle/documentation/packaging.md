@@ -27,9 +27,9 @@ project of one machine.
 | `share/sysop/` | Payload, installed to `$PREFIX/share/sysop` |
 | `share/sysop/VERSION` | Package version, used by `make deb`, `make dist` and `sysop --version` |
 | `share/sysop/project/` | Files `sysop-init` copies into a new project: `AGENTS.md`, `INIT.md`, `Makefile`, the commit hook, `opencode.jsonc`, `scripts/README.md`, the bundle skeleton |
-| `share/sysop/systemd/sysop-opencode.service` | The OpenCode server unit. `make deb` also installs it to `/usr/lib/systemd/system/` |
+| `share/sysop/systemd/*.service` | `sysop-opencode.service` (OpenCode server) and `sysop-okn-view.service` (`okn view` of the bundle, `127.0.0.1:9999`). `make deb` also installs them to `/usr/lib/systemd/system/` |
 | `packaging/control.in` | Template of the Debian control file |
-| `packaging/postinst` | Maintainer script of the `.deb`: creates the `sysop` service account (system user, no login, locked, home `/var/lib/sysop` mode 700) and the project directory `/usr/local/share/sysop` (`sysop:sysop`, 2775), the state directory `/var/lib/sysop-state`, the server password file (random, mode 640), adds `$SUDO_USER` to group `sysop`, enables the unit and starts it when `/usr/local/bin/opencode` exists. `prerm` disables it on removal. No data is removed on uninstall |
+| `packaging/postinst` | Maintainer script of the `.deb`: creates the `sysop` service account (system user, no login, locked, home `/var/lib/sysop` mode 700) and the project directory `/usr/local/share/sysop` (`sysop:sysop`, 2775), the state directory `/var/lib/sysop-state`, the server password file (random, mode 640), adds `$SUDO_USER` to group `sysop`, enables both units and starts them when `/usr/local/bin/opencode` (server) or `okn` and the bundle (viewer) exist. `prerm` disables it on removal. No data is removed on uninstall |
 | `packaging/prerm`, `packaging/postrm` | Disable the unit on removal; `daemon-reload` |
 | `tests/run.sh` | Smoke test: creates a project in a temporary `HOME` and verifies it |
 
@@ -39,8 +39,8 @@ project of one machine.
 |-------|---------------|
 | `sysop`, `sysop-init`, `kb`, the `sysop` service account and the project directory (`.deb` only, via `postinst`) | `okn` and `opencode` (not Debian packages; installed system-wide by root, see [okn](/documentation/okn.md), [Install](/documentation/install.md)) |
 | Agent rules, `INIT.md`, project `Makefile`, pre-commit hook | Machine settings in `/etc/environment` (the INIT run writes them) |
-| Bundle skeleton and the pages `install.md`, `packaging.md`, `sysop.md`, `okn.md`, `kb.md` | Findings, resolutions, scripts, machine facts, ledger |
-| `sysop-opencode.service` (`.deb`: installed to `/usr/lib/systemd/system/` and enabled by `postinst`) | The model login (`opencode auth login`) |
+| Bundle skeleton and the pages `getting-started.md`, `install.md`, `packaging.md`, `sysop.md`, `okn.md`, `kb.md` | Findings, resolutions, scripts, machine facts, ledger |
+| `sysop-opencode.service` and `sysop-okn-view.service` (`.deb`: installed to `/usr/lib/systemd/system/` and enabled by `postinst`) | The model login (`opencode auth login`) |
 
 # Make targets
 
@@ -59,7 +59,7 @@ project of one machine.
 
 - **Documentation is part of the package.** Every project must have
   `bundle/documentation/okn.md` and `bundle/documentation/kb.md`; the package ships
-  them together with `install.md`, `packaging.md` and `sysop.md`, `sysop-init`
+  them together with `getting-started.md`, `install.md`, `packaging.md` and `sysop.md`, `sysop-init`
   creates them and `--update` replaces them. A change to the command set, install
   path or requirements of `okn` or `kb` changes its page in the same commit. INIT
   treats a bundle without the two pages as incomplete.
@@ -77,8 +77,8 @@ project of one machine.
   the rest of the bundle, `opencode.jsonc` or `scripts/`, and it does not touch
   `bin/kb` (a project that still has one deletes it). Adding a file to this list
   means changing `sysop-init` and the smoke test.
-- **Unit file.** `share/sysop/systemd/sysop-opencode.service` must equal the unit
-  that the project's root script for the server installs. Change both together.
+- **Unit files.** `share/sysop/systemd/sysop-opencode.service` and `sysop-okn-view.service` must equal the units
+  that the project's root scripts for them install. Change both together.
 - **No machine specifics.** Nothing in the package names a host, a user or a
   home directory, except as an adjustable default (`/usr/local/share/sysop`); `make test` greps `bin/`, `share/`, `packaging/` and the `Makefile` for host names, user names and `/home/` paths.
 

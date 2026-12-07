@@ -37,7 +37,7 @@ check "no findings or resolutions in the package" bash -c "
 echo "sysop-init"
 "$root/bin/sysop-init" "$project" >"$tmp/init.log" 2>&1 || { cat "$tmp/init.log"; fail "sysop-init exits 0"; }
 check "AGENTS.md, bundle, opencode.jsonc, scripts/README.md exist, no bin/kb" test -f "$project/AGENTS.md" -a ! -e "$project/bin/kb" -a -f "$project/bundle/localhost.md" -a -f "$project/opencode.jsonc" -a -f "$project/scripts/README.md"
-check "install.md, packaging.md, kb.md and okn.md are in the bundle" test -f "$project/bundle/documentation/install.md" -a -f "$project/bundle/documentation/packaging.md" -a -f "$project/bundle/documentation/kb.md" -a -f "$project/bundle/documentation/okn.md"
+check "install.md, getting-started.md, packaging.md, kb.md and okn.md are in the bundle" test -f "$project/bundle/documentation/getting-started.md" -a -f "$project/bundle/documentation/install.md" -a -f "$project/bundle/documentation/packaging.md" -a -f "$project/bundle/documentation/kb.md" -a -f "$project/bundle/documentation/okn.md"
 check "CLAUDE.md links to AGENTS.md" test "$(readlink "$project/CLAUDE.md")" = AGENTS.md
 check "initial commit exists" bash -c "git -C '$project' log --oneline | grep -q ."
 check "hooks path is set" test "$(git -C "$project" config core.hooksPath)" = .githooks
@@ -76,6 +76,7 @@ check "--sudo --list shows undo and read-only status" bash -c "grep -q 'demo-fix
 echo "install and uninstall"
 make -C "$root" install PREFIX="$tmp/prefix" >/dev/null
 check "install puts kb and the OpenCode unit in place" test -x "$tmp/prefix/bin/kb" -a -f "$tmp/prefix/share/sysop/systemd/sysop-opencode.service"
+check "okn view unit is in place, loopback only" bash -c "grep -q -- '--host 127.0.0.1' '$tmp/prefix/share/sysop/systemd/sysop-okn-view.service'"
 check "unit runs as sysop, loopback only, no new privileges" bash -c "grep -q '^User=sysop' '$tmp/prefix/share/sysop/systemd/sysop-opencode.service' && grep -q -- '--hostname 127.0.0.1' '$tmp/prefix/share/sysop/systemd/sysop-opencode.service' && grep -q '^NoNewPrivileges=yes' '$tmp/prefix/share/sysop/systemd/sysop-opencode.service'"
 check "installed sysop-init finds its data" bash -c "'$tmp/prefix/bin/sysop-init' --update '$project' >/dev/null 2>&1"
 check "installed sysop reports its version" bash -c "'$tmp/prefix/bin/sysop' --version | grep -q '^sysop [0-9]'"

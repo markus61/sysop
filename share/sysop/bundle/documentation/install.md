@@ -74,7 +74,11 @@ model login is done for you:
   to the server);
 - the user who ran `sudo apt install` joins group `sysop` (log in again);
 - the unit is installed to `/usr/lib/systemd/system/` and enabled. It starts only
-  when `/usr/local/bin/opencode` exists (the install starts it when it does).
+  when `/usr/local/bin/opencode` exists (the install starts it when it does);
+- `sysop-okn-view.service` (the `okn view` browser view of the bundle on
+  `127.0.0.1:9999`, read-only, as `sysop`) is installed and enabled the same way. It
+  starts when `/usr/local/bin/okn` and `/usr/local/share/sysop/bundle` exist, so
+  after `sysop-init` run `systemctl restart sysop-okn-view.service`.
 
 Still to do by hand, as root:
 
@@ -103,7 +107,8 @@ sysop "Follow INIT.md and document this machine"
 
 `sysop-init` copies the agent rules, `INIT.md`, `Makefile`, the commit hook,
 `opencode.jsonc` (with the path of `scripts/` filled in), `scripts/README.md` and
-the bundle skeleton (including the pages [install](/documentation/install.md),
+the bundle skeleton (including the pages [getting started](/documentation/getting-started.md),
+[install](/documentation/install.md),
 [packaging](/documentation/packaging.md), [sysop](/documentation/sysop.md),
 [okn](/documentation/okn.md) and [kb](/documentation/kb.md)). It runs `git init`
 and the first commit, enables the hook, registers the bundle with `okn` as
@@ -125,7 +130,7 @@ git diff                        # review what changed
 ```
 
 `--update` replaces only the package's own files (agent rules, `INIT.md`,
-`Makefile`, the hook and the five documentation pages above); findings,
+`Makefile`, the hook and the six documentation pages above); findings,
 resolutions, `scripts/`, the rest of the bundle and `opencode.jsonc` stay. A
 project that still has a `bin/kb` should delete it (`command -v kb` must print the
 system one).
