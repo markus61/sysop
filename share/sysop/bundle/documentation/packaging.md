@@ -1,0 +1,99 @@
+---
+type: Documentation
+title: Packaging
+description: How the sysop package is built and changed (repository layout, what it ships and what it never ships, make targets, .deb and tarball, release checklist). Read it when you change or release the package. To install a prepared package, read Install.
+tags: [documentation, packaging, sysop, package, debian]
+status: draft
+generated: { by: opencode/claude-sonnet-5-5, at: 2026-12-07T09:00:00Z }
+---
+
+# Overview
+
+The sysop package holds what is the same on every Debian-based machine: the
+[sysop](/documentation/sysop.md) wrapper, `sysop-init`, [kb](/documentation/kb.md),
+the agent rules (`AGENTS.md`, `INIT.md`) and the empty bundle skeleton. It is a git
+repository with a `Makefile`. Installing a
+finished package on another machine is described in [Install](/documentation/install.md);
+this page is for the person who builds it. Releases are built on a packaging host and pushed from there to the public repository.
+
+It never holds findings, resolutions, scripts or machine facts: those belong to the
+project of one machine.
+
+# Repository layout
+
+| Path | Content |
+|------|---------|
+| `bin/sysop`, `bin/sysop-init`, `bin/kb` | The three commands, installed to `$PREFIX/bin` |
+| `share/sysop/` | Payload, installed to `$PREFIX/share/sysop` |
+| `share/sysop/VERSION` | Package version, used by `make deb`, `make dist` and `sysop --version` |
+| `share/sysop/project/` | Files `sysop-init` copies into a new project: `AGENTS.md`, `INIT.md`, `Makefile`, the commit hook, `opencode.jsonc`, `scripts/README.md`, the bundle skeleton |
+| `share/sysop/systemd/sysop-opencode.service` | Reference copy of the OpenCode server unit. Shipped, never installed or enabled by the package |
+| `packaging/control.in` | Template of the Debian control file |
+| `tests/run.sh` | Smoke test: creates a project in a temporary `HOME` and verifies it |
+
+# What the package ships and what it does not
+
+| Ships | Does not ship |
+|-------|---------------|
+| `sysop`, `sysop-init`, `kb` | `okn` and `opencode` (not Debian packages; installed system-wide by root, see [okn](/documentation/okn.md), [Install](/documentation/install.md)) |
+| Agent rules, `INIT.md`, project `Makefile`, pre-commit hook | The `sysop` service account and the server password file (machine setup, done by root scripts) |
+| Bundle skeleton and the pages `install.md`, `packaging.md`, `sysop.md`, `okn.md`, `kb.md` | Findings, resolutions, scripts, machine facts, ledger |
+| Reference copy of `sysop-opencode.service` | An installed or enabled unit |
+
+# Make targets
+
+| Target | Effect |
+|--------|--------|
+| `make check` | Syntax-checks every shell script (and runs `shellcheck` when installed), then `make test` |
+| `make test` | Smoke test of `sysop-init` in a temporary `HOME` |
+| `make doctor` | Shows which tools are installed, including the `sysop` account and `/usr/local/bin/opencode` |
+| `make install` | Copies the three commands to `$PREFIX/bin` and the payload to `$PREFIX/share/sysop` (`PREFIX` default `~/.local`, `DESTDIR` honoured) |
+| `make uninstall` | Removes what `install` put there |
+| `make deb` | Builds `dist/sysop_<version>_all.deb` from `make install DESTDIR=… PREFIX=/usr` (needs `dpkg-deb`) |
+| `make dist` | Builds `dist/sysop-<version>.tar.gz` from the **committed** files (`git archive`); it warns about uncommitted changes |
+| `make clean` | Removes `build/` and `dist/` |
+
+# Rules for changes
+
+- **Documentation is part of the package.** Every project must have
+  `bundle/documentation/okn.md` and `bundle/documentation/kb.md`; the package ships
+  them together with `install.md`, `packaging.md` and `sysop.md`, `sysop-init`
+  creates them and `--update` replaces them. A change to the command set, install
+  path or requirements of `okn` or `kb` changes its page in the same commit. INIT
+  treats a bundle without the two pages as incomplete.
+- **Commands are root-owned.** `kb`, `okn` and `sysop` must be installed into a
+  directory on every account's `PATH` and be root-owned: a command the `sysop`
+  account can write is a command agents can change
+  (otherwise agents can change the tools that guard them). The package must
+  not put them into a user's `~/.local/bin` or a project's `bin/` for a system
+  install.
+- **Files `sysop-init --update` replaces** (the package's own): `AGENTS.md`,
+  `INIT.md`, `Makefile`, the hook, `bundle/agents/opencode.md`,
+  `bundle/agents/sysop.md`, `bundle/documentation/install.md`,
+  `bundle/documentation/packaging.md`, `bundle/documentation/sysop.md`,
+  `bundle/documentation/okn.md` and `bundle/documentation/kb.md`. It never touches
+  the rest of the bundle, `opencode.jsonc` or `scripts/`, and it does not touch
+  `bin/kb` (a project that still has one deletes it). Adding a file to this list
+  means changing `sysop-init` and the smoke test.
+- **Unit file.** `share/sysop/systemd/sysop-opencode.service` must equal the unit
+  that the project's root script for the server installs. Change both together.
+- **No machine specifics.** Nothing in the package names a host, a user or a
+  home directory, except as an adjustable default (`/usr/local/share/sysop`); `make test` greps `bin/`, `share/`, `packaging/` and the `Makefile` for host names, user names and `/home/` paths.
+
+# Release checklist
+
+1. Update `share/sysop/VERSION`.
+2. `make check` passes (syntax, `shellcheck`, smoke test, and the generated project passes `make check`).
+3. Commit everything, then `make dist` and `make deb` (the tarball only holds committed files).
+4. Install the `.deb` on a clean machine or container and follow [Install](/documentation/install.md) up to `make check` in a fresh project.
+5. Tag the commit with the version.
+
+# Not verified
+
+The package was written and tested on Ubuntu 26.04 only. Building and installing
+it for Debian 11 to 13 and Ubuntu 20.04 to 24.04 has not been tried. The release
+checklist step 4 has never been done on a second machine.
+
+# Documented in
+
+[Install](/documentation/install.md), [sysop](/documentation/sysop.md), [kb](/documentation/kb.md), [okn](/documentation/okn.md)

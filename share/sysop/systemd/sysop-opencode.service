@@ -1,0 +1,21 @@
+[Unit]
+Description=OpenCode server for sysop
+After=network.target
+
+[Service]
+Type=simple
+User=sysop
+WorkingDirectory=/usr/local/share/sysop
+Environment=AI_AGENT=sysop
+Environment=SYSOP_PATH=/usr/local/share/sysop
+Environment=OKF_BUNDLE=/usr/local/share/sysop/bundle
+Environment=SYSOP_STATE_DIR=/var/lib/sysop-state
+Environment=PATH=/var/lib/sysop/.local/bin:/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+EnvironmentFile=/var/lib/sysop/.config/sysop/server.env
+ExecStart=/usr/local/bin/opencode serve --hostname 127.0.0.1 --port 4096
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

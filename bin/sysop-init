@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Create or refresh a sysop project: the git repository for one machine with
-# AGENTS.md, INIT.md, bin/kb, scripts/ and the OKF bundle that agents read.
+# AGENTS.md, INIT.md, scripts/ and the OKF bundle that agents read.
 #
 # Usage:
 #   sysop-init [DIR]                create DIR (default ~/src/localhost); never overwrites
@@ -9,9 +9,11 @@
 #   sysop-init --no-git ...         do not run git init, commit, or set the hooks path
 #
 # Managed files, copied again by --update (review the result with git diff):
-#   AGENTS.md, INIT.md, Makefile, bin/kb, .githooks/, bundle/agents/opencode.md,
+#   AGENTS.md, INIT.md, Makefile, .githooks/, bundle/agents/opencode.md,
 #   bundle/agents/sysop.md, bundle/documentation/install.md,
-#   bundle/documentation/sysop.md.
+#   bundle/documentation/packaging.md, bundle/documentation/sysop.md, bundle/documentation/kb.md,
+#   bundle/documentation/okn.md.
+# kb is not copied: the package installs it system-wide (make install).
 # Everything else is seeded once and never overwritten (it holds this machine's
 # facts): the rest of the bundle, opencode.jsonc, scripts/.
 set -euo pipefail
@@ -86,13 +88,13 @@ while IFS= read -r -d '' file; do
         *) put "$file" "$target/$rel" managed ;;
     esac
 done < <(find "$share/project" -type f -print0 | sort -z)
-chmod +x "$target/bin/kb" "$target/.githooks/pre-commit"
+chmod +x "$target/.githooks/pre-commit"
 [[ -e $target/CLAUDE.md || -L $target/CLAUDE.md ]] || ln -s AGENTS.md "$target/CLAUDE.md"
 
 while IFS= read -r -d '' file; do
     rel="${file#"$share/bundle/"}"
     case "$rel" in
-        agents/opencode.md|agents/sysop.md|documentation/install.md|documentation/sysop.md) kind=managed ;;
+        agents/opencode.md|agents/sysop.md|documentation/install.md|documentation/packaging.md|documentation/sysop.md|documentation/kb.md|documentation/okn.md) kind=managed ;;
         *) kind=seed ;;
     esac
     put "$file" "$target/bundle/$rel" "$kind"
@@ -121,11 +123,11 @@ if [[ $register == true && $update == false ]]; then
         printf '%s\n' "$target" > "$config_dir/project"
         echo "registered $target as the sysop project ($config_dir/project)"
     elif [[ $(head -n 1 "$config_dir/project") != "$target" ]]; then
-        echo "note: $config_dir/project points to $(head -n 1 "$config_dir/project"); sysop uses that, or set LOCALHOST_PROJECT=$target"
+        echo "note: $config_dir/project points to $(head -n 1 "$config_dir/project"); sysop uses that, or set SYSOP_PATH=$target"
     fi
     if command -v okn >/dev/null; then
         if okn registry list 2>/dev/null | awk '$1 == "localhost" {found = 1} END {exit !found}'; then
-            echo "okn: bundle key 'localhost' already exists (okn registry list); bin/kb reads that one"
+            echo "okn: bundle key 'localhost' already exists (okn registry list); kb reads that one"
         else
             okn connect "$target/bundle" --as localhost >/dev/null && echo "okn: connected $target/bundle as 'localhost'"
         fi
@@ -133,7 +135,7 @@ if [[ $register == true && $update == false ]]; then
 fi
 
 missing=()
-for tool in git make jq okn opencode; do
+for tool in git make jq kb okn opencode; do
     command -v "$tool" >/dev/null || missing+=("$tool")
 done
 if (( ${#missing[@]} )); then

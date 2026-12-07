@@ -6,7 +6,7 @@ VERSION := $(shell cat share/sysop/VERSION)
 BINDIR  := $(DESTDIR)$(PREFIX)/bin
 DATADIR := $(DESTDIR)$(PREFIX)/share/sysop
 DEBROOT := build/deb/sysop_$(VERSION)_all
-SHELLS  := bin/sysop bin/sysop-init share/sysop/project/bin/kb share/sysop/project/.githooks/pre-commit tests/run.sh
+SHELLS  := bin/sysop bin/sysop-init bin/kb share/sysop/project/.githooks/pre-commit tests/run.sh
 
 .PHONY: help check test doctor install uninstall dist deb clean
 
@@ -15,7 +15,7 @@ help:
 		'make check      Syntax-check every shell script, then run make test' \
 		'make test       Smoke test: create a project in a temp HOME and verify it' \
 		'make doctor     Show which tools sysop needs are installed' \
-		'make install    Install to $$(PREFIX) (default ~/.local; DESTDIR honoured)' \
+		'make install    Install sysop, sysop-init, kb and the payload to $$(PREFIX) (default ~/.local; DESTDIR honoured)' \
 		'make uninstall  Remove what install put there' \
 		'make deb        Build dist/sysop_$(VERSION)_all.deb (needs dpkg-deb)' \
 		'make dist       Build dist/sysop-$(VERSION).tar.gz from the committed files' \
@@ -32,18 +32,20 @@ test:
 	@bash tests/run.sh
 
 doctor:
-	@for t in bash git make jq okn opencode sudo etckeeper less dpkg-deb; do \
+	@for t in bash git make jq kb okn opencode sudo etckeeper less dpkg-deb; do \
 		if command -v $$t >/dev/null; then printf '  ok       %s\n' $$t; else printf '  missing  %s\n' $$t; fi; done
-	@echo "required: bash git make jq okn opencode. optional: sudo etckeeper less dpkg-deb"
+	@if [ -x /usr/local/bin/opencode ]; then echo '  ok       /usr/local/bin/opencode (system-wide)'; else echo '  missing  /usr/local/bin/opencode (system-wide, needed by the OpenCode server unit)'; fi
+	@if getent passwd sysop >/dev/null; then echo '  ok       account sysop'; else echo '  missing  account sysop (optional, OpenCode server)'; fi
+	@echo "required: bash git make jq kb okn opencode. optional: sudo etckeeper less dpkg-deb, account sysop, system-wide opencode, server password file"
 
 install:
 	install -d $(BINDIR) $(DATADIR)
-	install -m 755 bin/sysop bin/sysop-init $(BINDIR)/
+	install -m 755 bin/sysop bin/sysop-init bin/kb $(BINDIR)/
 	cp -a share/sysop/. $(DATADIR)/
 	@echo "installed to $(DESTDIR)$(PREFIX). Next: sysop-init ~/src/localhost"
 
 uninstall:
-	rm -f $(BINDIR)/sysop $(BINDIR)/sysop-init
+	rm -f $(BINDIR)/sysop $(BINDIR)/sysop-init $(BINDIR)/kb
 	rm -rf $(DATADIR)
 
 dist:

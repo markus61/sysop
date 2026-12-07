@@ -11,7 +11,7 @@ export HOME="$tmp/home"
 export XDG_CONFIG_HOME="$HOME/.config"
 export XDG_STATE_HOME="$HOME/.local/state"
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig"
-unset LOCALHOST_PROJECT SYSOP_SCRIPTS_DIR SYSOP_SCRIPTS_REPO
+unset LOCALHOST_PROJECT SYSOP_PATH OKF_BUNDLE SYSOP_STATE_DIR SYSOP_SCRIPTS_DIR SYSOP_SCRIPTS_REPO
 mkdir -p "$HOME"
 git config --global user.name "sysop test"
 git config --global user.email "test@localhost"
@@ -36,21 +36,21 @@ check "no findings or resolutions in the package" bash -c "
 
 echo "sysop-init"
 "$root/bin/sysop-init" "$project" >"$tmp/init.log" 2>&1 || { cat "$tmp/init.log"; fail "sysop-init exits 0"; }
-check "AGENTS.md, bin/kb, bundle, opencode.jsonc, scripts/README.md exist" test -f "$project/AGENTS.md" -a -x "$project/bin/kb" -a -f "$project/bundle/localhost.md" -a -f "$project/opencode.jsonc" -a -f "$project/scripts/README.md"
-check "install.md is in the bundle" test -f "$project/bundle/documentation/install.md"
+check "AGENTS.md, bundle, opencode.jsonc, scripts/README.md exist, no bin/kb" test -f "$project/AGENTS.md" -a ! -e "$project/bin/kb" -a -f "$project/bundle/localhost.md" -a -f "$project/opencode.jsonc" -a -f "$project/scripts/README.md"
+check "install.md, packaging.md, kb.md and okn.md are in the bundle" test -f "$project/bundle/documentation/install.md" -a -f "$project/bundle/documentation/packaging.md" -a -f "$project/bundle/documentation/kb.md" -a -f "$project/bundle/documentation/okn.md"
 check "CLAUDE.md links to AGENTS.md" test "$(readlink "$project/CLAUDE.md")" = AGENTS.md
 check "initial commit exists" bash -c "git -C '$project' log --oneline | grep -q ."
 check "hooks path is set" test "$(git -C "$project" config core.hooksPath)" = .githooks
 check "no unreplaced @PLACEHOLDER@ in the project" bash -c "! grep -rI -E '@(SCRIPTS_DIR|SYSOP_BIN|VERSION|DATE|STAMP)@' '$project' --exclude-dir=.git"
-check "opencode.jsonc points at scripts/ of the project" grep -q "sudo bash $project/scripts/" "$project/opencode.jsonc"
+check "opencode.jsonc denies sudo and sysop --sudo to agents" bash -c "grep -q '\"sudo \*\", \"effect\": \"deny\"' '$project/opencode.jsonc' && grep -q 'sysop --sudo\*' '$project/opencode.jsonc'"
 check "project registered for sysop" test "$(head -n 1 "$XDG_CONFIG_HOME/sysop/project")" = "$project"
 
 if command -v okn >/dev/null; then
     check "make check passes in the new project" make -C "$project" check
-    check "bin/kb context prints the stub" bash -c "cd '$project' && bin/kb context 2>/dev/null | grep -q 'Not documented yet'"
-    check "bin/kb findings and resolutions work when empty" bash -c "cd '$project' && bin/kb findings open && bin/kb resolutions firewall"
+    check "kb context prints the stub" bash -c "cd '$project' && OKF_BUNDLE='$project/bundle' kb context 2>/dev/null | grep -q 'Not documented yet'"
+    check "kb findings and resolutions work when empty" bash -c "cd '$project' && export OKF_BUNDLE='$project/bundle' && kb findings open && kb resolutions firewall"
 else
-    echo "  skip  okn is not installed: make check and bin/kb tests"
+    echo "  skip  okn is not installed: make check and kb tests"
 fi
 
 echo "idempotence and update"
@@ -69,15 +69,17 @@ check "--version" bash -c "'$root/bin/sysop' --version | grep -q '^sysop '"
 printf '#!/usr/bin/env bash\n# sysop: read-only\necho hi\n' > "$project/scripts/demo-scan"
 printf '#!/usr/bin/env bash\necho change\n' > "$project/scripts/demo-fix"
 printf '#!/usr/bin/env bash\necho undo\n' > "$project/scripts/demo-fix.undo"
-list="$(OPENCODE_BIN=/bin/true LOCALHOST_PROJECT="$project" "$root/bin/sysop" --sudo --list 2>&1 || true)"
+list="$(OPENCODE_BIN=/bin/true SYSOP_PATH="$project" "$root/bin/sysop" --sudo --list 2>&1 || true)"
 check "--sudo --list shows undo and read-only status" bash -c "grep -q 'demo-fix  \[undo: demo-fix.undo' <<<'$list' && grep -q 'demo-scan  \[read-only' <<<'$list'"
 
 echo "install and uninstall"
 make -C "$root" install PREFIX="$tmp/prefix" >/dev/null
+check "install puts kb and the OpenCode unit in place" test -x "$tmp/prefix/bin/kb" -a -f "$tmp/prefix/share/sysop/systemd/sysop-opencode.service"
+check "unit runs as sysop, loopback only, no new privileges" bash -c "grep -q '^User=sysop' '$tmp/prefix/share/sysop/systemd/sysop-opencode.service' && grep -q -- '--hostname 127.0.0.1' '$tmp/prefix/share/sysop/systemd/sysop-opencode.service' && grep -q '^NoNewPrivileges=yes' '$tmp/prefix/share/sysop/systemd/sysop-opencode.service'"
 check "installed sysop-init finds its data" bash -c "'$tmp/prefix/bin/sysop-init' --update '$project' >/dev/null 2>&1"
 check "installed sysop reports its version" bash -c "'$tmp/prefix/bin/sysop' --version | grep -q '^sysop [0-9]'"
 make -C "$root" uninstall PREFIX="$tmp/prefix" >/dev/null
-check "uninstall removes everything" test ! -e "$tmp/prefix/bin/sysop" -a ! -e "$tmp/prefix/share/sysop"
+check "uninstall removes everything" test ! -e "$tmp/prefix/bin/sysop" -a ! -e "$tmp/prefix/bin/kb" -a ! -e "$tmp/prefix/share/sysop"
 
 if (( failures )); then echo "$failures check(s) failed"; exit 1; fi
 echo "all checks passed"

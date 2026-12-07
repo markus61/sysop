@@ -9,7 +9,7 @@ It gives every machine the same workflow:
 
 - **A project per machine** (`~/src/localhost` by default), one git repository
   with `AGENTS.md` (rules every agent follows), `INIT.md` (how an agent scans
-  the machine read-only and writes its documentation), `bin/kb` and an
+  the machine read-only and writes its documentation), `kb` (installed system-wide) and an
   [OKF](https://openknowledge.sh) bundle that caches the machine facts, so
   agents read one small file instead of probing the system.
 - **`scripts/`** in that project for reviewed root scripts. Every change script
@@ -35,14 +35,19 @@ Details, requirements, system-wide and `.deb` installs, update and uninstall:
 [`share/sysop/bundle/documentation/install.md`](share/sysop/bundle/documentation/install.md)
 (`sysop-init` copies it into every project as `bundle/documentation/install.md`).
 
+Building and changing the package (layout, make targets, `.deb`, release checklist):
+[`share/sysop/bundle/documentation/packaging.md`](share/sysop/bundle/documentation/packaging.md).
+
 ## Layout
 
 | Path | Content |
 |------|---------|
-| `bin/sysop` | The wrapper. Settings by environment: `LOCALHOST_PROJECT`, `SYSOP_SCRIPTS_DIR`, `OPENCODE_BIN`, `SUDO_BIN`, `SYSOP_ETC_DIR`. |
+| `bin/sysop` | The wrapper. Settings by environment: `SYSOP_PATH` (or `--sysop-path`), `OKF_BUNDLE`, `SYSOP_STATE_DIR`, `SYSOP_SCRIPTS_DIR`, `OPENCODE_BIN`, `SUDO_BIN`, `SYSOP_ETC_DIR`. |
 | `bin/sysop-init` | Creates and updates a project (`--update`, `--no-register`, `--no-git`). |
-| `share/sysop/project/` | `AGENTS.md`, `INIT.md`, `Makefile`, `bin/kb`, `opencode.jsonc.in`, the pre-commit hook, `scripts/README.md`. |
-| `share/sysop/bundle/` | Skeleton bundle: router, stub `localhost.md`, agent rules (`opencode`, `sysop`), empty indexes for users, findings and resolutions, and the documentation pages (`install`, `sysop`). |
+| `bin/kb` | The bundle reader and checker, installed system-wide next to `sysop`. |
+| `share/sysop/systemd/` | `sysop-opencode.service`, the optional OpenCode server unit (not installed or enabled by the package). |
+| `share/sysop/project/` | `AGENTS.md`, `INIT.md`, `Makefile`, `opencode.jsonc.in`, the pre-commit hook, `scripts/README.md`. |
+| `share/sysop/bundle/` | Skeleton bundle: router, stub `localhost.md`, agent rules (`opencode`, `sysop`), empty indexes for users, findings and resolutions, and the documentation pages (`install`, `kb`, `okn`, `sysop`). |
 | `share/sysop/VERSION` | Package version. |
 | `tests/run.sh` | Smoke test (`make test`) in a temporary `HOME`. |
 | `packaging/control.in` | Debian control file for `make deb`. |
@@ -50,10 +55,10 @@ Details, requirements, system-wide and `.deb` installs, update and uninstall:
 ## Portability
 
 Written and tested on Ubuntu 26.04 only. Nothing was run on Debian 11 to 13 or
-Ubuntu 20.04 to 24.04. `opencode.jsonc` loads the `opencode-polkit` plugin, so
-an interactive agent can ask for root through a desktop password dialog. Remove
-it on machines without a graphical session: `sysop --sudo` works wherever there
-is a terminal.
+Ubuntu 20.04 to 24.04. `opencode.jsonc` denies `sudo`, `doas`, `su`, `pkexec` and
+`sysop --sudo` to agents: root runs only when a human types `sysop --sudo` in a
+terminal. The OpenCode server unit needs the `sysop` account, a system-wide
+`opencode` and a password file (see `install.md`).
 
 ## Development
 

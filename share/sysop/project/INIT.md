@@ -1,8 +1,8 @@
 # INIT: document a machine from scratch
 
 You are an AI agent on a machine that has no (or foreign) system documentation.
-This repository (`AGENTS.md`, `bin/kb`, `Makefile`, `bundle/`) was copied or
-cloned here, and the required tools are installed. Scan this machine and build
+This repository (`AGENTS.md`, `Makefile`, `bundle/`) was copied or
+cloned here, and the required tools (`okn`, `kb`) are installed system-wide. Scan this machine and build
 the bundle that `AGENTS.md` expects. Read `AGENTS.md` first. It still applies
 to everything below.
 
@@ -25,7 +25,7 @@ Document **hardware and the operating system only**:
   images). Mention an application only when the OS depends on it (for example
   `NetworkManager` as the network stack, `docker` as a group that grants
   privilege), and only as a pointer.
-- The documentation workflow's own tools (`okn`, `bin/kb`, `etckeeper`,
+- The documentation workflow's own tools (`okn`, `kb`, `etckeeper`,
   `sysop`) belong in the user file, not in the machine inventory.
 
 ## Rules
@@ -60,19 +60,24 @@ Run and record each result. Stop and report if a required tool is missing.
 
 ```bash
 id -un; echo "AI_AGENT=${AI_AGENT:-}"           # who and which agent
-command -v okn jq git make bash                  # required for bin/kb and make check
+echo "SYSOP_PATH=${SYSOP_PATH:-} OKF_BUNDLE=${OKF_BUNDLE:-}"   # system-wide settings (step 5)
+grep -E '^(SYSOP_PATH|OKF_BUNDLE)=' /etc/environment   # same, as stored on disk
+command -v okn kb jq git make bash               # required for make check
 command -v etckeeper                             # needed to track /etc (AGENTS.md)
 git rev-parse --show-toplevel                    # must be this repository
 okn registry list                                # is a bundle registered as "localhost"?
 ```
 
-- Required: `okn`, `jq`, `git`, `make`, `bash`. Without them `bin/kb` and
-  `make check` don't work.
+- Required: `okn`, `kb`, `jq`, `git`, `make`, `bash`. Without them `make check`
+  doesn't work. `okn` and `kb` must be installed system-wide (`/usr/local/bin`),
+  not only in one user's `~/.local/bin`, see `bundle/documentation/install.md`.
+  Both are documented in the bundle (`bundle/documentation/okn.md`,
+  `bundle/documentation/kb.md`); a bundle without these two pages is incomplete.
 - `etckeeper` missing, or `/etc` not tracked (`test -d /etc/.git` fails, and
   note that `/etc/.git` is root-only, so use `etckeeper vcs status` only if it
   works without root): record it, and write a root script in step 5 that
   installs and initializes it. Never leave a loose command for the user.
-- Register the bundle once, if `bin/kb index` fails because `localhost` is
+- Register the bundle once, if `kb index` fails because `localhost` is
   unknown: `okn connect "$PWD/bundle" --as localhost`.
 - Enable validation on commit once per clone: `make hooks`.
 - The scripts live in the `scripts/` directory of this repository (outside
@@ -83,7 +88,7 @@ okn registry list                                # is a bundle registered as "lo
 ## Step 1: Triage existing documentation
 
 ```bash
-bin/kb context 2>&1 | head -40     # what does the bundle claim?
+kb context 2>&1 | head -40     # what does the bundle claim?
 hostnamectl --static               # who are we really?
 find bundle -type f | sort
 ```
@@ -208,9 +213,9 @@ Rules for the writing:
   (cosmetic or informational). Sections: Overview (with the date found and a
   link to the inventory), Evidence (the command that showed it), Impact,
   Resolution (`Open: ...`, `Accepted: <reason>` or `Resolved: <script link>`; a resolved finding always links the resolution,
-  and that resolution's `# Runs` table links the finding back, see `bin/kb check`).
+  and that resolution's `# Runs` table links the finding back, see `kb check`).
   Quote a `description` that contains a backtick or `: `. List with
-  `bin/kb findings [tag ...]`. Offer a runbook for the important ones
+  `kb findings [tag ...]`. Offer a runbook for the important ones
   (step 6), but do not write fixes now.
 
 ## Step 4: Purpose
@@ -224,7 +229,8 @@ with the answer. Later agents use that section to decide what a task means.
 
 ## Step 5: Root gaps (read-only script)
 
-If the gaps list is not empty, or `etckeeper` is missing or uninitialized, put
+If the gaps list is not empty, `etckeeper` is missing or uninitialized, or
+`SYSOP_PATH` and `OKF_BUNDLE` are not set system-wide (step 0 shows them), put
 the root work in scripts in `scripts/` as `AGENTS.md` ("Root
 privileges") and `bundle/agents/sysop.md` describe:
 
@@ -236,6 +242,20 @@ privileges") and `bundle/agents/sysop.md` describe:
   never prints secrets.
 - An **etckeeper script** with a `.undo`, only if `/etc` is not tracked. It
   installs and initializes etckeeper and makes the first commit.
+
+- A **system-wide settings script** `sysop-env` with a `.undo`, only if
+  `/etc/environment` does not already hold the right values. `SYSOP_PATH` is the
+  absolute path of this repository (`git rev-parse --show-toplevel`: it holds
+  `AGENTS.md`, `scripts/` and `bundle/`) and `OKF_BUNDLE` is `$SYSOP_PATH/bundle`.
+  `sysop` and `kb` read them, so they work from any directory and for every
+  user. The script runs from a snapshot, not from this repository, so write the
+  two absolute paths into it as variables at the top. It keeps one marked
+  block (`# sysop: begin` ... `# sysop: end`) in `/etc/environment` (plain
+  `KEY=value` lines, read by PAM at login), replaces that block on every run
+  and removes an older line of either key outside the block, printing what it
+  removed. The `.undo` deletes the block. The values apply from the next login:
+  say so in the log entry, and export them in your own shell for the rest of
+  the run.
 
 Hand over with the rules of the agent file you are running under (for `sysop`:
 `Needs root: sysop --sudo`). When the result comes back, read it, add the facts
@@ -268,10 +288,11 @@ before writing the rest: finish steps 3 and 4 first, mark the gaps as
 
 ## Done when
 
-- `bin/kb context` prints a correct machine file, a user file for the current
+- `kb context` prints a correct machine file, a user file for the current
   login, and, if an agent file exists for `AI_AGENT`, that file.
 - Each fact in the bundle has a Verify command or is marked `draft`.
 - `make check` passes.
+- `SYSOP_PATH` and `OKF_BUNDLE` are set system-wide (or the script that does it is waiting for the user's confirmation).
 - No application is documented, no secret or identifier was written, and
   nothing on the system was changed.
 - The user has a list of open gaps, findings and suggested runbooks.
