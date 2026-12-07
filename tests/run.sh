@@ -43,7 +43,8 @@ check "initial commit exists" bash -c "git -C '$project' log --oneline | grep -q
 check "hooks path is set" test "$(git -C "$project" config core.hooksPath)" = .githooks
 check "no unreplaced @PLACEHOLDER@ in the project" bash -c "! grep -rI -E '@(SCRIPTS_DIR|SYSOP_BIN|VERSION|DATE|STAMP)@' '$project' --exclude-dir=.git"
 check "opencode.jsonc denies sudo and sysop --sudo to agents" bash -c "grep -q '\"sudo \*\", \"effect\": \"deny\"' '$project/opencode.jsonc' && grep -q 'sysop --sudo\*' '$project/opencode.jsonc'"
-check "project registered for sysop" test "$(head -n 1 "$XDG_CONFIG_HOME/sysop/project")" = "$project"
+check "sysop-init writes no per-user project file" test ! -e "$XDG_CONFIG_HOME/sysop/project"
+check "sysop-init defaults to /usr/local/share/sysop" bash -c "grep -q 'SYSOP_PATH:-/usr/local/share/sysop' '$root/bin/sysop-init'"
 
 if command -v okn >/dev/null; then
     check "make check passes in the new project" make -C "$project" check

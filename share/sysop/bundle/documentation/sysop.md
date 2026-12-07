@@ -24,7 +24,7 @@ page explains what it does and why, for the human reader, in enough detail that 
 |---------|---------|----------|
 | OpenCode binary | `opencode` from `PATH` (system-wide `/usr/local/bin/opencode`), else `~/.opencode/bin/opencode` | `OPENCODE_BIN` |
 | Agent server | host and port of `sysop-opencode.service`: `SYSOP_LISTEN_HOST`/`SYSOP_LISTEN_PORT` in the unit's `Environment=`, else `--hostname`/`--port` of its `ExecStart` (now `127.0.0.1:4096`); password from the unit's `EnvironmentFile` | `SYSOP_SERVICE_UNIT` (unit name) |
-| Project directory (`AGENTS.md`, `scripts/`, `bundle/`) | `/usr/local/share/sysop` | `SYSOP_PATH`, flag `--sysop-path DIR` (flag wins); without either, the first line of `~/.config/sysop/project` (written by `sysop-init`), then this default. Set system-wide in `/etc/environment` by the `sysop-env` script of the INIT run (`INIT.md`, step 5); applies from the next login. |
+| Project directory (`AGENTS.md`, `scripts/`, `bundle/`) | `/usr/local/share/sysop` | `SYSOP_PATH`, flag `--sysop-path DIR` (flag wins); without either, this default. Set system-wide in `/etc/environment` by the `sysop-env` script of the INIT run (`INIT.md`, step 5); applies from the next login. |
 | Bundle | `$SYSOP_PATH/bundle` | `OKF_BUNDLE` (directory or okn registry key, as for `kb`). `sysop` exports it for the agent. |
 | Scripts directory | `scripts/` of the project (inside the project's git repository) | `SYSOP_SCRIPTS_DIR` (the old name `SYSOP_SCRIPTS_REPO` still works) |
 | `sudo` command | `sudo` | `SUDO_BIN` |

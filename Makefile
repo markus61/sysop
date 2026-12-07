@@ -6,7 +6,7 @@ VERSION := $(shell cat share/sysop/VERSION)
 BINDIR  := $(DESTDIR)$(PREFIX)/bin
 DATADIR := $(DESTDIR)$(PREFIX)/share/sysop
 DEBROOT := build/deb/sysop_$(VERSION)_all
-SHELLS  := bin/sysop bin/sysop-init bin/kb share/sysop/project/.githooks/pre-commit tests/run.sh
+SHELLS  := bin/sysop bin/sysop-init bin/kb share/sysop/project/.githooks/pre-commit tests/run.sh packaging/postinst
 
 .PHONY: help check test doctor install uninstall dist deb clean
 
@@ -42,7 +42,7 @@ install:
 	install -d $(BINDIR) $(DATADIR)
 	install -m 755 bin/sysop bin/sysop-init bin/kb $(BINDIR)/
 	cp -a share/sysop/. $(DATADIR)/
-	@echo "installed to $(DESTDIR)$(PREFIX). Next: sysop-init ~/src/localhost"
+	@echo "installed to $(DESTDIR)$(PREFIX). Next: sysop-init (project in /usr/local/share/sysop, run as root or the sysop account)"
 
 uninstall:
 	rm -f $(BINDIR)/sysop $(BINDIR)/sysop-init $(BINDIR)/kb
@@ -62,6 +62,7 @@ deb:
 	find $(DEBROOT) -type f -perm /111 -exec chmod 755 {} +
 	install -d -m 755 $(DEBROOT)/DEBIAN
 	sed 's/@VERSION@/$(VERSION)/' packaging/control.in > $(DEBROOT)/DEBIAN/control
+	install -m 755 packaging/postinst $(DEBROOT)/DEBIAN/postinst
 	mkdir -p dist
 	dpkg-deb --root-owner-group --build $(DEBROOT) dist/sysop_$(VERSION)_all.deb
 	@echo dist/sysop_$(VERSION)_all.deb

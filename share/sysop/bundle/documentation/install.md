@@ -67,7 +67,7 @@ enable it.
 
 Steps, all as root, in this order:
 
-1. Create the account: `useradd --system --user-group --home-dir /var/lib/sysop --create-home --shell /usr/sbin/nologin sysop`, then `usermod --lock sysop` and `chmod 700 /var/lib/sysop`. No other groups.
+1. The account: `apt install ./sysop_*.deb` creates it (`packaging/postinst`). For a tarball install, create it yourself: `useradd --system --user-group --home-dir /var/lib/sysop --create-home --shell /usr/sbin/nologin sysop`, then `usermod --lock sysop` and `chmod 700 /var/lib/sysop`. No other groups.
 2. Install `opencode` system-wide (see Requirements).
 3. Create the password file `/var/lib/sysop/.config/sysop/server.env` with one line `OPENCODE_SERVER_PASSWORD=<random>` (for example `head -c 32 /dev/urandom \| base64 -w0 | tr '+/' '-_' | tr -d '='`), owned by `sysop`, mode 600. The directories above it belong to `sysop`, mode 700. Never print or commit it. It is outside `/etc`, so etckeeper never records it.
 4. Copy the unit to `/etc/systemd/system/sysop-opencode.service`, adapt `User=`, the paths and `PATH` when the project is not in `/usr/local/share/sysop`, then `systemctl daemon-reload` and `systemctl enable --now sysop-opencode.service`.
@@ -79,9 +79,9 @@ Check: `systemctl status sysop-opencode.service` and `ss -ltn | grep :4096`.
 # Create the project for the machine
 
 ```bash
-sysop-init                      # project in ~/src/localhost
-sysop-init ~/admin/myhost       # or another directory
-cd ~/src/localhost
+sysop-init                      # project in /usr/local/share/sysop
+sysop-init /srv/myhost          # or another directory (then set SYSOP_PATH or --sysop-path)
+cd /usr/local/share/sysop
 make check                      # must pass on the empty skeleton
 sysop "Follow INIT.md and document this machine"
 ```
@@ -92,7 +92,7 @@ the bundle skeleton (including the pages [install](/documentation/install.md),
 [packaging](/documentation/packaging.md), [sysop](/documentation/sysop.md),
 [okn](/documentation/okn.md) and [kb](/documentation/kb.md)). It runs `git init`
 and the first commit, enables the hook, registers the bundle with `okn` as
-`localhost` and records the project in `~/.config/sysop/project`. It never
+`localhost`. It never
 overwrites a file.
 
 The skeleton has a stub `bundle/localhost.md`; the agent that finds it runs
@@ -124,7 +124,7 @@ sudo apt remove sysop           # or: sudo make uninstall PREFIX=/usr
 This removes the three commands and the payload, but not an installed
 `/etc/systemd/system/sysop-opencode.service`: remove that first (`systemctl disable --now sysop-opencode.service`,
 then delete the file).
-Projects, `~/.config/sysop` and `~/.local/state/sysop` stay. The state directory
+Projects and `~/.local/state/sysop` stay. The state directory
 holds the ledger that `sysop --sudo --undo` needs, so delete it only when nothing
 is left to undo.
 
@@ -135,7 +135,7 @@ sysop --version
 command -v sysop sysop-init kb okn opencode
 kb help | head -3; okn version
 systemctl is-active sysop-opencode.service   # only when the server is installed
-cat ~/.config/sysop/project                  # the project sysop will use
+getent passwd sysop                          # the service account (created by the package)
 ```
 
 # Not verified

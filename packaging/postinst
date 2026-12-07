@@ -1,0 +1,16 @@
+#!/bin/sh
+# Create the unprivileged service account 'sysop' (system user, no login, locked).
+# Never removed by the package: its home holds credentials and state.
+set -e
+
+if [ "$1" = configure ]; then
+    if ! getent passwd sysop >/dev/null; then
+        useradd --system --user-group --home-dir /var/lib/sysop --create-home \
+            --shell /usr/sbin/nologin --comment "sysop service account" sysop
+        echo "sysop: created service account sysop"
+    fi
+    usermod --lock sysop
+    install -d -o sysop -g sysop -m 700 "$(getent passwd sysop | cut -d: -f6)"
+fi
+
+exit 0

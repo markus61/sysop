@@ -3,7 +3,7 @@ Version: @VERSION@
 Section: admin
 Priority: optional
 Architecture: all
-Depends: bash, git, jq, make, coreutils, findutils, sed, gawk
+Depends: bash, git, jq, make, coreutils, findutils, sed, gawk, passwd
 Recommends: sudo, etckeeper, less
 Maintainer: sysop maintainers <root@localhost>
 Description: system administration helper for an AI agent

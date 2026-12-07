@@ -7,7 +7,7 @@ Ubuntu, Mint, Raspberry Pi OS, ...) that has `bash`, `git`, `jq`, `make` and
 
 It gives every machine the same workflow:
 
-- **A project per machine** (`~/src/localhost` by default), one git repository
+- **A project per machine** (`/usr/local/share/sysop` by default), one git repository
   with `AGENTS.md` (rules every agent follows), `INIT.md` (how an agent scans
   the machine read-only and writes its documentation), `kb` (installed system-wide) and an
   [OKF](https://openknowledge.sh) bundle that caches the machine facts, so
@@ -27,8 +27,8 @@ belong to, and an agent writes them in that machine's project.
 
     make doctor                      # which tools are missing (okn, opencode, ...)
     make install                     # sysop and sysop-init into ~/.local
-    sysop-init                       # project in ~/src/localhost
-    cd ~/src/localhost && make check
+    sysop-init                       # project in /usr/local/share/sysop
+    cd /usr/local/share/sysop && make check
     sysop "Follow INIT.md and document this machine"
 
 Details, requirements, system-wide and `.deb` installs, update and uninstall:

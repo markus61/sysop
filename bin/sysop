@@ -66,13 +66,7 @@ set -euo pipefail
 # Environment SYSOP_PATH sets the default, --sysop-path DIR overrides it.
 # OKF_BUNDLE (bundle directory or okn registry key, as for kb) defaults to
 # $SYSOP_PATH/bundle.
-# Without either: the first line of ~/.config/sysop/project (written by
-# sysop-init), then /usr/local/share/sysop.
-project_from_config() {
-  local file="${XDG_CONFIG_HOME:-$HOME/.config}/sysop/project" line=""
-  [ -f "$file" ] && IFS= read -r line < "$file" || true
-  printf '%s' "${line:-/usr/local/share/sysop}"
-}
+# Without either: /usr/local/share/sysop.
 
 if [ "${1:-}" = "--version" ]; then
   here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
@@ -80,7 +74,7 @@ if [ "${1:-}" = "--version" ]; then
   exit 0
 fi
 
-SYSOP_PATH="${SYSOP_PATH:-$(project_from_config)}"
+SYSOP_PATH="${SYSOP_PATH:-/usr/local/share/sysop}"
 
 # Strip sysop's path flag from argv before other parsing.
 _sysop_args=()
@@ -199,7 +193,7 @@ Agent: always the server of sysop-opencode.service (host and port from the unit,
 SYSOP_LISTEN_HOST/SYSOP_LISTEN_PORT). sysop stops when the service is not running.
 
 Project directory (AGENTS.md, scripts/, bundle/):
-  --sysop-path DIR   default: $SYSOP_PATH, else ~/.config/sysop/project, else /usr/local/share/sysop
+  --sysop-path DIR   default: $SYSOP_PATH, else /usr/local/share/sysop
 Bundle: $OKF_BUNDLE (directory or okn registry key), default <project>/bundle.
 
 --answer, --new, --sudo and --sysop-path are sysop's own flags. OpenCode's

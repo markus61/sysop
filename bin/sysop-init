@@ -3,9 +3,10 @@
 # AGENTS.md, INIT.md, scripts/ and the OKF bundle that agents read.
 #
 # Usage:
-#   sysop-init [DIR]                create DIR (default ~/src/localhost); never overwrites
+#   sysop-init [DIR]                create DIR (default $SYSOP_PATH, else /usr/local/share/sysop);
+#                                   never overwrites
 #   sysop-init --update [DIR]       refresh the files that belong to the package
-#   sysop-init --no-register ...    do not touch ~/.config/sysop/project or the okn registry
+#   sysop-init --no-register ...    do not touch the okn registry
 #   sysop-init --no-git ...         do not run git init, commit, or set the hooks path
 #
 # Managed files, copied again by --update (review the result with git diff):
@@ -35,7 +36,7 @@ while (( $# )); do
     esac
     shift
 done
-target="${target:-$HOME/src/localhost}"
+target="${target:-${SYSOP_PATH:-/usr/local/share/sysop}}"
 if [[ $update == true && ! -f $target/AGENTS.md ]]; then
     echo "sysop-init: $target is not a sysop project (no AGENTS.md). Run without --update first." >&2
     exit 1
@@ -117,13 +118,8 @@ if [[ $use_git == true ]]; then
 fi
 
 if [[ $register == true && $update == false ]]; then
-    config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/sysop"
-    if [[ ! -s $config_dir/project ]]; then
-        mkdir -p "$config_dir"
-        printf '%s\n' "$target" > "$config_dir/project"
-        echo "registered $target as the sysop project ($config_dir/project)"
-    elif [[ $(head -n 1 "$config_dir/project") != "$target" ]]; then
-        echo "note: $config_dir/project points to $(head -n 1 "$config_dir/project"); sysop uses that, or set SYSOP_PATH=$target"
+    if [[ $target != "${SYSOP_PATH:-/usr/local/share/sysop}" ]]; then
+        echo "note: sysop uses /usr/local/share/sysop unless SYSOP_PATH=$target is set or --sysop-path is given"
     fi
     if command -v okn >/dev/null; then
         if okn registry list 2>/dev/null | awk '$1 == "localhost" {found = 1} END {exit !found}'; then
