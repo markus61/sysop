@@ -1,6 +1,8 @@
 #!/bin/sh
-# Create the unprivileged service account 'sysop' (system user, no login, locked).
-# Never removed by the package: its home holds credentials and state.
+# Create the unprivileged service account 'sysop' (system user, no login, locked)
+# and the project directory /usr/local/share/sysop owned by sysop:sysop (setgid,
+# group-writable). The user who ran sudo joins group sysop to work in it.
+# Nothing is removed on uninstall: the account's home holds credentials and state.
 set -e
 
 if [ "$1" = configure ]; then
@@ -11,6 +13,14 @@ if [ "$1" = configure ]; then
     fi
     usermod --lock sysop
     install -d -o sysop -g sysop -m 700 "$(getent passwd sysop | cut -d: -f6)"
+    install -d -o sysop -g sysop -m 2775 /usr/local/share/sysop
+
+    admin="${SUDO_USER:-}"
+    if [ -n "$admin" ] && [ "$admin" != root ] && id "$admin" >/dev/null 2>&1 &&
+       ! id -nG "$admin" | tr ' ' '\n' | grep -qx sysop; then
+        usermod -aG sysop "$admin"
+        echo "sysop: added $admin to group sysop (log in again to use it)"
+    fi
 fi
 
 exit 0

@@ -67,7 +67,7 @@ enable it.
 
 Steps, all as root, in this order:
 
-1. The account: `apt install ./sysop_*.deb` creates it (`packaging/postinst`). For a tarball install, create it yourself: `useradd --system --user-group --home-dir /var/lib/sysop --create-home --shell /usr/sbin/nologin sysop`, then `usermod --lock sysop` and `chmod 700 /var/lib/sysop`. No other groups.
+1. The account: `apt install ./sysop_*.deb` creates it, together with `/usr/local/share/sysop` (`sysop:sysop`, mode 2775) and adds the user who ran `sudo` to group `sysop` (log in again to use it) (`packaging/postinst`). For a tarball install, create it yourself: `useradd --system --user-group --home-dir /var/lib/sysop --create-home --shell /usr/sbin/nologin sysop`, then `usermod --lock sysop` and `chmod 700 /var/lib/sysop`. No other groups.
 2. Install `opencode` system-wide (see Requirements).
 3. Create the password file `/var/lib/sysop/.config/sysop/server.env` with one line `OPENCODE_SERVER_PASSWORD=<random>` (for example `head -c 32 /dev/urandom \| base64 -w0 | tr '+/' '-_' | tr -d '='`), owned by `sysop`, mode 600. The directories above it belong to `sysop`, mode 700. Never print or commit it. It is outside `/etc`, so etckeeper never records it.
 4. Copy the unit to `/etc/systemd/system/sysop-opencode.service`, adapt `User=`, the paths and `PATH` when the project is not in `/usr/local/share/sysop`, then `systemctl daemon-reload` and `systemctl enable --now sysop-opencode.service`.
@@ -79,7 +79,7 @@ Check: `systemctl status sysop-opencode.service` and `ss -ltn | grep :4096`.
 # Create the project for the machine
 
 ```bash
-sysop-init                      # project in /usr/local/share/sysop
+sysop-init                      # project in /usr/local/share/sysop (you must be in group sysop)
 sysop-init /srv/myhost          # or another directory (then set SYSOP_PATH or --sysop-path)
 cd /usr/local/share/sysop
 make check                      # must pass on the empty skeleton

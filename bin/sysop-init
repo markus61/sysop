@@ -41,7 +41,13 @@ if [[ $update == true && ! -f $target/AGENTS.md ]]; then
     echo "sysop-init: $target is not a sysop project (no AGENTS.md). Run without --update first." >&2
     exit 1
 fi
-mkdir -p "$target"
+umask 002
+mkdir -p "$target" 2>/dev/null || true
+if [[ ! -w $target ]]; then
+    echo "sysop-init: cannot write to $target (owner $(stat -c %U:%G "$target" 2>/dev/null || echo '?'))." >&2
+    echo "  Join the owning group (sudo usermod -aG sysop $USER, then log in again) or run as root or the owner." >&2
+    exit 1
+fi
 target="$(cd "$target" && pwd)"
 
 sysop_bin="$here/sysop"
@@ -104,7 +110,7 @@ done < <(find "$share/bundle" -type f -print0 | sort -z)
 echo "== $created created, $refreshed refreshed, $kept unchanged, $differs differ"
 
 if [[ $use_git == true ]]; then
-    [[ -d $target/.git ]] || { git init -q "$target"; echo "git init  $target"; }
+    [[ -d $target/.git ]] || { git init -q --shared=group "$target"; echo "git init  $target"; }
     git -C "$target" config core.hooksPath .githooks
     if [[ $update == false ]] && ! git -C "$target" rev-parse --verify -q HEAD >/dev/null; then
         git -C "$target" add -A
@@ -123,7 +129,16 @@ if [[ $register == true && $update == false ]]; then
     fi
     if command -v okn >/dev/null; then
         if okn registry list 2>/dev/null | awk '$1 == "localhost" {found = 1} END {exit !found}'; then
-            echo "okn: bundle key 'localhost' already exists (okn registry list); kb reads that one"
+            registered="$(okn registry where localhost 2>/dev/null || true)"
+            if [[ $registered == "$target/bundle" ]]; then
+                echo "okn: 'localhost' already points to $target/bundle"
+            elif [[ ! -d $registered ]]; then
+                okn disconnect localhost --keep-files >/dev/null 2>&1 || true
+                okn connect "$target/bundle" --as localhost >/dev/null &&
+                    echo "okn: 'localhost' pointed to missing ${registered:-?}; now $target/bundle"
+            else
+                echo "okn: 'localhost' points to $registered, not $target/bundle (okn disconnect localhost, then connect again, to switch)"
+            fi
         else
             okn connect "$target/bundle" --as localhost >/dev/null && echo "okn: connected $target/bundle as 'localhost'"
         fi

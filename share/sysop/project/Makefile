@@ -2,6 +2,8 @@ BUNDLE ?= bundle
 
 .PHONY: check validate hooks help
 
+# kb reads the bundle of this project, whatever the okn registry says.
+check: export OKF_BUNDLE := $(abspath $(BUNDLE))
 check: validate
 	@bash -n "$$(command -v kb)"
 	@kb check
