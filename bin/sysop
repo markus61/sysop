@@ -404,7 +404,14 @@ require_service() {
   code="$(curl_api --max-time 5 -o /dev/null -w '%{http_code}' "$SERVER_URL/api/info" 2>/dev/null || true)"
   case "$code" in
     200) ;;
-    401) die "the agent server at $SERVER_URL rejected the password from the EnvironmentFile of $SERVICE_UNIT (can you read it?)" ;;
+    401)
+      local line file
+      while IFS= read -r line; do
+        file="${line%% *}"; file="${file#-}"
+        [ -n "$file" ] && [ ! -r "$file" ] &&
+          die "cannot read $file (password of $SERVICE_UNIT). Are you in group sysop in this session? Check: id -nG; log in again or run: newgrp sysop"
+      done < <(systemctl show -p EnvironmentFiles --value "$SERVICE_UNIT" 2>/dev/null)
+      die "the agent server at $SERVER_URL rejected the password from the EnvironmentFile of $SERVICE_UNIT (can you read it?)" ;;
     *) die "the agent server of $SERVICE_UNIT is not answering at $SERVER_URL (HTTP ${code:-none}). Check: systemctl status $SERVICE_UNIT" ;;
   esac
 }
