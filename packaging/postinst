@@ -1,7 +1,12 @@
 #!/bin/sh
-# Create the unprivileged service account 'sysop' (system user, no login, locked)
-# and the project directory /usr/local/share/sysop owned by sysop:sysop (setgid,
-# group-writable). The user who ran sudo joins group sysop to work in it.
+# Prepare a machine for sysop:
+#  - service account 'sysop' (system user, no login, locked), home /var/lib/sysop
+#  - project directory /usr/local/share/sysop and state directory
+#    /var/lib/sysop-state, both sysop:sysop, setgid, group-writable
+#  - password file for the OpenCode server (random, never printed), readable by
+#    group sysop so that members can talk to the server
+#  - the user who ran sudo joins group sysop
+#  - the unit sysop-opencode.service is enabled, and started when opencode is installed
 # Nothing is removed on uninstall: the account's home holds credentials and state.
 set -e
 
@@ -12,14 +17,39 @@ if [ "$1" = configure ]; then
         echo "sysop: created service account sysop"
     fi
     usermod --lock sysop
-    install -d -o sysop -g sysop -m 700 "$(getent passwd sysop | cut -d: -f6)"
+    home="$(getent passwd sysop | cut -d: -f6)"
+    install -d -o sysop -g sysop -m 710 "$home" "$home/.config" "$home/.config/sysop"
     install -d -o sysop -g sysop -m 2775 /usr/local/share/sysop
+    install -d -o sysop -g sysop -m 2770 /var/lib/sysop-state
+
+    env_file="$home/.config/sysop/server.env"
+    if [ ! -e "$env_file" ]; then
+        (
+            umask 077
+            printf 'OPENCODE_SERVER_PASSWORD=%s\n' \
+                "$(head -c 32 /dev/urandom | base64 -w0 | tr '+/' '-_' | tr -d '=')" > "$env_file"
+        )
+        echo "sysop: created $env_file"
+    fi
+    chown sysop:sysop "$env_file"
+    chmod 640 "$env_file"
 
     admin="${SUDO_USER:-}"
     if [ -n "$admin" ] && [ "$admin" != root ] && id "$admin" >/dev/null 2>&1 &&
        ! id -nG "$admin" | tr ' ' '\n' | grep -qx sysop; then
         usermod -aG sysop "$admin"
         echo "sysop: added $admin to group sysop (log in again to use it)"
+    fi
+
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload || true
+        systemctl enable sysop-opencode.service >/dev/null 2>&1 || true
+        if [ -x /usr/local/bin/opencode ]; then
+            systemctl restart sysop-opencode.service || true
+        else
+            echo "sysop: /usr/local/bin/opencode is missing; install it, then: systemctl start sysop-opencode.service"
+        fi
+        echo "sysop: once, log in to a model provider: sudo -u sysop -H opencode auth login"
     fi
 fi
 

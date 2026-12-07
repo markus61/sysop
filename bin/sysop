@@ -108,7 +108,11 @@ readonly SUDO_BIN="${SUDO_BIN:-sudo}"
 readonly ETC_DIR="${SYSOP_ETC_DIR:-/etc}"
 readonly AGENT_NAME="sysop"
 # SYSOP_STATE_DIR shares the ledger and session records with another account
-# (the sysop service user); default <XDG_STATE_HOME>/sysop.
+# (the sysop service user); default /var/lib/sysop-state when the package created
+# it and you may write there (group sysop), else <XDG_STATE_HOME>/sysop.
+if [ -z "${SYSOP_STATE_DIR:-}" ] && [ -d /var/lib/sysop-state ] && [ -w /var/lib/sysop-state ]; then
+  SYSOP_STATE_DIR=/var/lib/sysop-state
+fi
 readonly STATE_DIR="${SYSOP_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/sysop}"
 readonly LAST_SESSION_FILE="$STATE_DIR/last-session"
 readonly RUNS_DIR="$STATE_DIR/runs"

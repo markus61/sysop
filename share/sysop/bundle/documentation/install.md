@@ -56,22 +56,37 @@ make install                           # or: only for you, into ~/.local (must b
 Either way you get `sysop`, `sysop-init` and `kb` in `<prefix>/bin` and the payload
 in `<prefix>/share/sysop`. `make doctor` (tarball) lists what is still missing.
 
-# OpenCode server (optional)
+# OpenCode server
 
 `sysop-opencode.service` runs `opencode serve` on `127.0.0.1:4096` as the service
 account `sysop`, with `NoNewPrivileges=yes` (agents in the service can never get
 root). `sysop` uses it for agent runs and for returning `--sudo` output to the
-session. The package ships the unit as
-`<prefix>/share/sysop/systemd/sysop-opencode.service` but does **not** install or
-enable it.
+session; without it `sysop "<prompt>"` stops with "not running".
 
-Steps, all as root, in this order:
+**With the `.deb`** (`packaging/postinst`) everything except `opencode` and the
+model login is done for you:
 
-1. The account: `apt install ./sysop_*.deb` creates it, together with `/usr/local/share/sysop` (`sysop:sysop`, mode 2775) and adds the user who ran `sudo` to group `sysop` (log in again to use it) (`packaging/postinst`). For a tarball install, create it yourself: `useradd --system --user-group --home-dir /var/lib/sysop --create-home --shell /usr/sbin/nologin sysop`, then `usermod --lock sysop` and `chmod 700 /var/lib/sysop`. No other groups.
-2. Install `opencode` system-wide (see Requirements).
-3. Create the password file `/var/lib/sysop/.config/sysop/server.env` with one line `OPENCODE_SERVER_PASSWORD=<random>` (for example `head -c 32 /dev/urandom \| base64 -w0 | tr '+/' '-_' | tr -d '='`), owned by `sysop`, mode 600. The directories above it belong to `sysop`, mode 700. Never print or commit it. It is outside `/etc`, so etckeeper never records it.
-4. Copy the unit to `/etc/systemd/system/sysop-opencode.service`, adapt `User=`, the paths and `PATH` when the project is not in `/usr/local/share/sysop`, then `systemctl daemon-reload` and `systemctl enable --now sysop-opencode.service`.
-5. Log in to a model provider once as the service account: `opencode auth login`.
+- account `sysop` (system user, no login, locked), home `/var/lib/sysop`;
+- `/usr/local/share/sysop` (project) and `/var/lib/sysop-state` (ledger, sessions),
+  owned `sysop:sysop`, setgid, group-writable;
+- password file `/var/lib/sysop/.config/sysop/server.env` (random, mode 640 `sysop:sysop`,
+  never printed; members of group `sysop` can read it, `sysop` needs that to talk
+  to the server);
+- the user who ran `sudo apt install` joins group `sysop` (log in again);
+- the unit is installed to `/usr/lib/systemd/system/` and enabled. It starts only
+  when `/usr/local/bin/opencode` exists (the install starts it when it does).
+
+Still to do by hand, as root:
+
+1. Install `opencode` system-wide (see Requirements), then `systemctl start sysop-opencode.service`.
+2. Log in to a model provider once as the service account: `sudo -u sysop -H opencode auth login`.
+
+**With a tarball** do the same by hand: create the account (`useradd --system
+--user-group --home-dir /var/lib/sysop --create-home --shell /usr/sbin/nologin sysop`,
+`usermod --lock sysop`, `chmod 710`), the directories and the password file as above,
+copy `<prefix>/share/sysop/systemd/sysop-opencode.service` to
+`/etc/systemd/system/` (adapt `User=`, paths and `PATH` for another project
+directory), then `systemctl daemon-reload` and `systemctl enable --now sysop-opencode.service`.
 
 Check: `systemctl status sysop-opencode.service` and `ss -ltn | grep :4096`.
 `/` serves the web UI without a password; every `/api` request needs it.

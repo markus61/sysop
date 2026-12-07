@@ -6,7 +6,7 @@ VERSION := $(shell cat share/sysop/VERSION)
 BINDIR  := $(DESTDIR)$(PREFIX)/bin
 DATADIR := $(DESTDIR)$(PREFIX)/share/sysop
 DEBROOT := build/deb/sysop_$(VERSION)_all
-SHELLS  := bin/sysop bin/sysop-init bin/kb share/sysop/project/.githooks/pre-commit tests/run.sh packaging/postinst
+SHELLS  := bin/sysop bin/sysop-init bin/kb share/sysop/project/.githooks/pre-commit tests/run.sh packaging/postinst packaging/prerm packaging/postrm
 
 .PHONY: help check test doctor install uninstall dist deb clean
 
@@ -42,6 +42,8 @@ install:
 	install -d $(BINDIR) $(DATADIR)
 	install -m 755 bin/sysop bin/sysop-init bin/kb $(BINDIR)/
 	cp -a share/sysop/. $(DATADIR)/
+	find $(DATADIR) -type f -exec chmod 644 {} +
+	chmod 755 $(DATADIR)/project/.githooks/pre-commit
 	@echo "installed to $(DESTDIR)$(PREFIX). Next: sysop-init (project in /usr/local/share/sysop, run as root or the sysop account)"
 
 uninstall:
@@ -57,12 +59,11 @@ dist:
 deb:
 	rm -rf $(DEBROOT)
 	$(MAKE) --no-print-directory install DESTDIR=$(CURDIR)/$(DEBROOT) PREFIX=/usr
-	find $(DEBROOT) -type d -exec chmod 755 {} +
-	find $(DEBROOT) -type f ! -perm /111 -exec chmod 644 {} +
-	find $(DEBROOT) -type f -perm /111 -exec chmod 755 {} +
+	find $(DEBROOT) -type d -exec chmod 755 {} + -exec chmod g-s {} +
 	install -d -m 755 $(DEBROOT)/DEBIAN
 	sed 's/@VERSION@/$(VERSION)/' packaging/control.in > $(DEBROOT)/DEBIAN/control
-	install -m 755 packaging/postinst $(DEBROOT)/DEBIAN/postinst
+	install -m 755 packaging/postinst packaging/prerm packaging/postrm $(DEBROOT)/DEBIAN/
+	install -D -m 644 share/sysop/systemd/sysop-opencode.service $(DEBROOT)/usr/lib/systemd/system/sysop-opencode.service
 	mkdir -p dist
 	dpkg-deb --root-owner-group --build $(DEBROOT) dist/sysop_$(VERSION)_all.deb
 	@echo dist/sysop_$(VERSION)_all.deb

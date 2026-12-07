@@ -1,6 +1,7 @@
 [Unit]
 Description=OpenCode server for sysop
 After=network.target
+ConditionPathExists=/usr/local/bin/opencode
 
 [Service]
 Type=simple

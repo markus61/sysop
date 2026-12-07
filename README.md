@@ -45,7 +45,7 @@ Building and changing the package (layout, make targets, `.deb`, release checkli
 | `bin/sysop` | The wrapper. Settings by environment: `SYSOP_PATH` (or `--sysop-path`), `OKF_BUNDLE`, `SYSOP_STATE_DIR`, `SYSOP_SCRIPTS_DIR`, `OPENCODE_BIN`, `SUDO_BIN`, `SYSOP_ETC_DIR`. |
 | `bin/sysop-init` | Creates and updates a project (`--update`, `--no-register`, `--no-git`). |
 | `bin/kb` | The bundle reader and checker, installed system-wide next to `sysop`. |
-| `share/sysop/systemd/` | `sysop-opencode.service`, the optional OpenCode server unit (not installed or enabled by the package). |
+| `share/sysop/systemd/` | `sysop-opencode.service`, the OpenCode server unit (the `.deb` installs and enables it, see `install.md`). |
 | `share/sysop/project/` | `AGENTS.md`, `INIT.md`, `Makefile`, `opencode.jsonc.in`, the pre-commit hook, `scripts/README.md`. |
 | `share/sysop/bundle/` | Skeleton bundle: router, stub `localhost.md`, agent rules (`opencode`, `sysop`), empty indexes for users, findings and resolutions, and the documentation pages (`install`, `kb`, `okn`, `sysop`). |
 | `share/sysop/VERSION` | Package version. |
@@ -57,8 +57,8 @@ Building and changing the package (layout, make targets, `.deb`, release checkli
 Written and tested on Ubuntu 26.04 only. Nothing was run on Debian 11 to 13 or
 Ubuntu 20.04 to 24.04. `opencode.jsonc` denies `sudo`, `doas`, `su`, `pkexec` and
 `sysop --sudo` to agents: root runs only when a human types `sysop --sudo` in a
-terminal. The OpenCode server unit needs the `sysop` account, a system-wide
-`opencode` and a password file (see `install.md`).
+terminal. The `.deb` creates the `sysop` account, the password file and the server unit; the
+server needs a system-wide `opencode` and a model login (see `install.md`).
 
 ## Development
 

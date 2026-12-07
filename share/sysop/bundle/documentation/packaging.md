@@ -27,9 +27,10 @@ project of one machine.
 | `share/sysop/` | Payload, installed to `$PREFIX/share/sysop` |
 | `share/sysop/VERSION` | Package version, used by `make deb`, `make dist` and `sysop --version` |
 | `share/sysop/project/` | Files `sysop-init` copies into a new project: `AGENTS.md`, `INIT.md`, `Makefile`, the commit hook, `opencode.jsonc`, `scripts/README.md`, the bundle skeleton |
-| `share/sysop/systemd/sysop-opencode.service` | Reference copy of the OpenCode server unit. Shipped, never installed or enabled by the package |
+| `share/sysop/systemd/sysop-opencode.service` | The OpenCode server unit. `make deb` also installs it to `/usr/lib/systemd/system/` |
 | `packaging/control.in` | Template of the Debian control file |
-| `packaging/postinst` | Maintainer script of the `.deb`: creates the `sysop` service account (system user, no login, locked, home `/var/lib/sysop` mode 700) and the project directory `/usr/local/share/sysop` (`sysop:sysop`, 2775), and adds `$SUDO_USER` to group `sysop`. Nothing is removed on uninstall |
+| `packaging/postinst` | Maintainer script of the `.deb`: creates the `sysop` service account (system user, no login, locked, home `/var/lib/sysop` mode 700) and the project directory `/usr/local/share/sysop` (`sysop:sysop`, 2775), the state directory `/var/lib/sysop-state`, the server password file (random, mode 640), adds `$SUDO_USER` to group `sysop`, enables the unit and starts it when `/usr/local/bin/opencode` exists. `prerm` disables it on removal. No data is removed on uninstall |
+| `packaging/prerm`, `packaging/postrm` | Disable the unit on removal; `daemon-reload` |
 | `tests/run.sh` | Smoke test: creates a project in a temporary `HOME` and verifies it |
 
 # What the package ships and what it does not
@@ -37,9 +38,9 @@ project of one machine.
 | Ships | Does not ship |
 |-------|---------------|
 | `sysop`, `sysop-init`, `kb`, the `sysop` service account and the project directory (`.deb` only, via `postinst`) | `okn` and `opencode` (not Debian packages; installed system-wide by root, see [okn](/documentation/okn.md), [Install](/documentation/install.md)) |
-| Agent rules, `INIT.md`, project `Makefile`, pre-commit hook | The server password file (machine setup, done by root scripts) |
+| Agent rules, `INIT.md`, project `Makefile`, pre-commit hook | Machine settings in `/etc/environment` (the INIT run writes them) |
 | Bundle skeleton and the pages `install.md`, `packaging.md`, `sysop.md`, `okn.md`, `kb.md` | Findings, resolutions, scripts, machine facts, ledger |
-| Reference copy of `sysop-opencode.service` | An installed or enabled unit |
+| `sysop-opencode.service` (`.deb`: installed to `/usr/lib/systemd/system/` and enabled by `postinst`) | The model login (`opencode auth login`) |
 
 # Make targets
 

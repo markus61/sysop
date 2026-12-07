@@ -122,7 +122,11 @@ check_links() {
         done
     done
 
-    ledger="${SYSOP_LEDGER:-${SYSOP_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/sysop}/applied.tsv}"
+    state_dir="${SYSOP_STATE_DIR:-}"
+    if [[ -z "$state_dir" && -d /var/lib/sysop-state && -w /var/lib/sysop-state ]]; then
+        state_dir=/var/lib/sysop-state
+    fi
+    ledger="${SYSOP_LEDGER:-${state_dir:-${XDG_STATE_HOME:-$HOME/.local/state}/sysop}/applied.tsv}"
     if [[ -f "$ledger" ]]; then
         while IFS=$'\t' read -r stamp action name ledger_name _; do
             [[ "$action" == undo ]] && name="$ledger_name"
