@@ -141,13 +141,18 @@ Install the newer `.deb` (or run `make install` from the newer tarball), then in
 each project:
 
 ```bash
-make update                     # same as: sysop-init --update <project>
-git diff                        # review what changed
+git status                      # must be clean: --update refuses uncommitted changes
+sysop-init --update <project>
+git diff                        # review what changed, then commit or git checkout
 ```
 
 `--update` replaces only the package's own files (agent rules, `INIT.md`,
-`Makefile`, the hook and the six documentation pages above); findings,
-resolutions, `scripts/`, the rest of the bundle and `opencode.jsonc` stay. A
+`Makefile`, the hook and the six package documentation pages above); findings,
+resolutions, `scripts/`, the rest of the bundle and `opencode.jsonc` stay.
+To keep a managed file you adapted on this machine, list its project-relative
+path in `.sysop-keep` (one per line, `#` comments), for example
+`bundle/documentation/packaging.md`. Every file `--update` replaces is copied to
+`.sysop-update/<UTC stamp>/` first (ignored by git); delete it after review. A
 project that still has a `bin/kb` should delete it (`command -v kb` must print the
 system one).
 

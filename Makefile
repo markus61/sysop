@@ -41,7 +41,8 @@ doctor:
 install:
 	install -d $(BINDIR) $(DATADIR)
 	install -m 755 bin/sysop bin/sysop-init bin/kb $(BINDIR)/
-	cp -a share/sysop/. $(DATADIR)/
+	cp -r --no-preserve=mode,ownership,xattr share/sysop/. $(DATADIR)/
+	find $(DATADIR) -type d -exec chmod 755 {} + -exec chmod g-s {} +
 	find $(DATADIR) -type f -exec chmod 644 {} +
 	chmod 755 $(DATADIR)/project/.githooks/pre-commit
 	@echo "installed to $(DESTDIR)$(PREFIX). Next: sysop-init (project in /usr/local/share/sysop, run as root or the sysop account)"

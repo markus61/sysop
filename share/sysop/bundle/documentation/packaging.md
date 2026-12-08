@@ -59,9 +59,10 @@ project of one machine.
 
 - **Documentation is part of the package.** Every project must have
   `bundle/documentation/okn.md` and `bundle/documentation/kb.md`; the package ships
-  them together with `getting-started.md`, `install.md`, `packaging.md`, `sysop.md`,
-  `interactive-agents.md`, `sysop-remote.md` and `ssh-forwarding.md`, `sysop-init`
-  creates them and `--update` replaces them. A change to the command set, install
+  them together with `getting-started.md`, `install.md`, `packaging.md` and
+  `sysop.md`, `sysop-init` creates them and `--update` replaces them. The pages
+  `interactive-agents.md`, `sysop-remote.md` and `ssh-forwarding.md` are only
+  seeded: a machine adapts them, so `--update` never replaces them. A change to the command set, install
   path or requirements of `okn` or `kb` changes its page in the same commit. INIT
   treats a bundle without the two pages as incomplete.
 - **Commands are root-owned.** `kb`, `okn` and `sysop` must be installed into a
@@ -74,13 +75,21 @@ project of one machine.
   `INIT.md`, `Makefile`, the hook, `bundle/agents/opencode.md`,
   `bundle/agents/sysop.md`, `bundle/documentation/getting-started.md`,
   `bundle/documentation/install.md`, `bundle/documentation/packaging.md`,
-  `bundle/documentation/sysop.md`, `bundle/documentation/okn.md`,
-  `bundle/documentation/kb.md`, `bundle/documentation/interactive-agents.md`,
-  `bundle/documentation/sysop-remote.md` and
-  `bundle/documentation/ssh-forwarding.md`. It never touches the rest of the
-  bundle, `opencode.jsonc` or `scripts/`, and it does not touch `bin/kb` (a
-  project that still has one deletes it). Adding a file to this list means
-  changing `sysop-init` and the smoke test.
+  `bundle/documentation/sysop.md`, `bundle/documentation/okn.md` and
+  `bundle/documentation/kb.md`. It never touches the rest of the bundle,
+  `opencode.jsonc` or `scripts/`, and it does not touch `bin/kb` (a project that
+  still has one deletes it). Adding a file to this list means changing
+  `sysop-init` and the smoke test. Only managed files can carry machine
+  knowledge by mistake, so `--update` protects them (see [Install](/documentation/install.md#update)):
+  it refuses to run on uncommitted changes (`--force` overrides), skips every
+  file listed in the project's `.sysop-keep`, and copies each file it replaces
+  to `.sysop-update/<stamp>/` (git-ignored) first.
+- **Modes.** The packaging working copy may be group-shared (setgid
+  directories, ACLs for group `sysop`); nothing of that may reach an install.
+  `make install` copies without preserving mode, owner or ACLs and sets
+  directories 755 (no setgid) and files 644 (commands and the hook 755); the
+  smoke test checks it. Group sharing of a project is set up by `postinst` and
+  `sysop-init`, never by copied modes.
 - **Unit files.** `share/sysop/systemd/sysop-opencode.service` and `sysop-okn-view.service` must equal the units
   that the project's root scripts for them install. Change both together.
 - **No machine specifics.** Nothing in the package names a host, a user or a

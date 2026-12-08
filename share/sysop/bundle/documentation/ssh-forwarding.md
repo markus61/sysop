@@ -4,7 +4,7 @@ title: SSH forwarding
 description: "Use SSH local port forwarding to reach loopback-only sysop services (OpenCode server and okn viewer) from another machine."
 tags: [documentation, ssh, forwarding, remote, opencode, okn]
 status: draft
-generated: { by: opencode/gpt-5.4, at: 2026-12-08T00:00:00Z }
+generated: { by: opencode/claude-opus-5-5, at: 2026-12-08T00:00:00Z }
 ---
 
 # Overview

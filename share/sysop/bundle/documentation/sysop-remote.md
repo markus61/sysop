@@ -4,7 +4,7 @@ title: Sysop remote
 description: "How sysop uses the local OpenCode server (sysop-opencode.service) for agent runs and for returning root-run results."
 tags: [documentation, sysop, opencode, server, remote]
 status: draft
-generated: { by: opencode/gpt-5.4, at: 2026-12-08T00:00:00Z }
+generated: { by: opencode/claude-opus-5-5, at: 2026-12-08T00:00:00Z }
 ---
 
 # Overview

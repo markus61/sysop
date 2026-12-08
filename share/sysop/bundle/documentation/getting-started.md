@@ -77,9 +77,11 @@ confirm: that review is the safety mechanism.
 
 # 6. Update
 
-`sudo apt install ./sysop_<newer>_all.deb`, then `sysop-init --update` refreshes
-the files that belong to the package in your project (`git diff` shows the
-change). Your findings, resolutions, scripts and machine facts are never touched.
+`sudo apt install ./sysop_<newer>_all.deb`, then, with a clean `git status`,
+`sysop-init --update` refreshes the files that belong to the package in your
+project (`git diff` shows the change). Your findings, resolutions, scripts and
+machine facts are never touched; files listed in `.sysop-keep` are kept, and
+replaced files are backed up in `.sysop-update/`.
 
 # Troubleshooting
 

@@ -45,7 +45,7 @@ Building and changing the package (layout, make targets, `.deb`, release checkli
 | Path | Content |
 |------|---------|
 | `bin/sysop` | The wrapper. Settings by environment: `SYSOP_PATH` (or `--sysop-path`), `OKF_BUNDLE`, `SYSOP_STATE_DIR`, `SYSOP_SCRIPTS_DIR`, `OPENCODE_BIN`, `SUDO_BIN`, `SYSOP_ETC_DIR`. |
-| `bin/sysop-init` | Creates and updates a project (`--update`, `--no-register`, `--no-git`). |
+| `bin/sysop-init` | Creates and updates a project (`--update [--force]`, `--no-register`, `--no-git`). `--update` refuses uncommitted changes, honours `.sysop-keep` and backs up replaced files to `.sysop-update/`. |
 | `bin/kb` | The bundle reader and checker, installed system-wide next to `sysop`. |
 | `share/sysop/systemd/` | `sysop-opencode.service` and `sysop-okn-view.service`, the OpenCode server and bundle viewer units (the `.deb` installs and enables it, see `install.md`). |
 | `share/sysop/project/` | `AGENTS.md`, `INIT.md`, `Makefile`, `opencode.jsonc.in`, the pre-commit hook, `scripts/README.md`. |

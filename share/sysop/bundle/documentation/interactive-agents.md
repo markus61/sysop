@@ -4,7 +4,7 @@ title: Interactive agents
 description: "How interactive and non-interactive agent sessions work in a sysop project, and how to answer questions in each mode."
 tags: [documentation, agents, interactive, sysop, opencode]
 status: draft
-generated: { by: opencode/gpt-5.4, at: 2026-12-08T00:00:00Z }
+generated: { by: opencode/claude-opus-5-5, at: 2026-12-08T00:00:00Z }
 ---
 
 # Overview

@@ -5,7 +5,9 @@
 # Usage:
 #   sysop-init [DIR]                create DIR (default $SYSOP_PATH, else /usr/local/share/sysop);
 #                                   never overwrites
-#   sysop-init --update [DIR]       refresh the files that belong to the package
+#   sysop-init --update [DIR]       refresh the files that belong to the package; refuses
+#                                   when the project has uncommitted changes
+#   sysop-init --update --force ... refresh even with uncommitted changes
 #   sysop-init --no-register ...    do not touch the okn registry
 #   sysop-init --no-git ...         do not run git init, commit, or set the hooks path
 #
@@ -13,12 +15,15 @@
 #   AGENTS.md, INIT.md, Makefile, .githooks/, bundle/agents/opencode.md,
 #   bundle/agents/sysop.md, bundle/documentation/install.md,
 #   bundle/documentation/packaging.md, bundle/documentation/sysop.md, bundle/documentation/kb.md,
-#   bundle/documentation/okn.md, bundle/documentation/getting-started.md,
-#   bundle/documentation/interactive-agents.md, bundle/documentation/sysop-remote.md,
-#   bundle/documentation/ssh-forwarding.md.
+#   bundle/documentation/okn.md, bundle/documentation/getting-started.md.
 # kb is not copied: the package installs it system-wide (make install).
 # Everything else is seeded once and never overwritten (it holds this machine's
 # facts): the rest of the bundle, opencode.jsonc, scripts/.
+# Protection of local knowledge during --update:
+#   - a managed file listed in .sysop-keep (project root, one project-relative
+#     path per line, # comments) is treated like a seeded file and never replaced;
+#   - every replaced file is first copied to .sysop-update/<UTC stamp>/<path>
+#     (ignored by git); delete the directory after reviewing.
 set -euo pipefail
 
 here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
@@ -26,10 +31,11 @@ share="${SYSOP_SHARE:-$here/../share/sysop}"
 [[ -d $share/project ]] || { echo "sysop-init: package data not found: $share" >&2; exit 1; }
 version="$(cat "$share/VERSION" 2>/dev/null || echo unknown)"
 
-update=false register=true use_git=true target=""
+update=false force=false register=true use_git=true target=""
 while (( $# )); do
     case "$1" in
         --update) update=true ;;
+        --force) force=true ;;
         --no-register) register=false ;;
         --no-git) use_git=false ;;
         -h|--help) sed -n '2,/^set -e/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
@@ -41,6 +47,12 @@ done
 target="${target:-${SYSOP_PATH:-/usr/local/share/sysop}}"
 if [[ $update == true && ! -f $target/AGENTS.md ]]; then
     echo "sysop-init: $target is not a sysop project (no AGENTS.md). Run without --update first." >&2
+    exit 1
+fi
+if [[ $update == true && $force == false && -d $target/.git ]] &&
+   [[ -n $(git -C "$target" status --porcelain 2>/dev/null) ]]; then
+    echo "sysop-init: $target has uncommitted changes. Commit or stash them first, so the" >&2
+    echo "  update can be reviewed and reverted with git (or pass --force)." >&2
     exit 1
 fi
 umask 002
@@ -64,12 +76,25 @@ subst() {
 }
 
 created=0 refreshed=0 kept=0 differs=0
+backup_dir="$target/.sysop-update/$(date -u +%Y%m%dT%H%M%SZ)"
+
+declare -A keep=()
+if [[ -f $target/.sysop-keep ]]; then
+    while IFS= read -r line || [[ -n $line ]]; do
+        line="${line%%#*}"
+        line="${line//[[:space:]]/}"
+        [[ -n $line ]] && keep[$line]=1
+    done < "$target/.sysop-keep"
+fi
 
 # put <source> <destination> <managed|seed>
 # The source goes through subst. An existing destination is only replaced for
-# managed files with --update.
+# managed files with --update, unless .sysop-keep lists it; the old version is
+# backed up first.
 put() {
-    local src=$1 dst=$2 kind=$3 new
+    local src=$1 dst=$2 kind=$3 new rel
+    rel="${dst#"$target/"}"
+    [[ $kind == managed && -n ${keep[$rel]:-} ]] && kind=keep
     mkdir -p "$(dirname "$dst")"
     new="$(mktemp)"
     subst < "$src" > "$new"
@@ -79,11 +104,20 @@ put() {
     elif cmp -s "$new" "$dst"; then
         kept=$((kept + 1))
     elif [[ $kind == managed && $update == true ]]; then
+        mkdir -p "$backup_dir/$(dirname "$rel")"
+        [[ -f $target/.sysop-update/.gitignore ]] || echo '*' > "$target/.sysop-update/.gitignore"
+        cp -p "$dst" "$backup_dir/$rel"
         install -m "$(stat -c %a "$src")" "$new" "$dst"
-        refreshed=$((refreshed + 1)); echo "refreshed $dst"
+        refreshed=$((refreshed + 1)); echo "refreshed $dst (old version in ${backup_dir#"$target/"})"
+    elif [[ $kind == keep ]]; then
+        differs=$((differs + 1))
+        echo "kept      $dst (listed in .sysop-keep)"
+    elif [[ $kind == managed ]]; then
+        differs=$((differs + 1))
+        echo "differs   $dst (kept; --update replaces it unless .sysop-keep lists it)"
     else
         differs=$((differs + 1))
-        echo "differs   $dst (kept; --update replaces it)"
+        echo "differs   $dst (kept; local file)"
     fi
     rm -f "$new"
 }
@@ -103,7 +137,7 @@ chmod +x "$target/.githooks/pre-commit"
 while IFS= read -r -d '' file; do
     rel="${file#"$share/bundle/"}"
     case "$rel" in
-        agents/opencode.md|agents/sysop.md|documentation/install.md|documentation/packaging.md|documentation/sysop.md|documentation/kb.md|documentation/okn.md|documentation/getting-started.md|documentation/interactive-agents.md|documentation/sysop-remote.md|documentation/ssh-forwarding.md) kind=managed ;;
+        agents/opencode.md|agents/sysop.md|documentation/install.md|documentation/packaging.md|documentation/sysop.md|documentation/kb.md|documentation/okn.md|documentation/getting-started.md) kind=managed ;;
         *) kind=seed ;;
     esac
     put "$file" "$target/bundle/$rel" "$kind"
