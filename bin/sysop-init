@@ -132,7 +132,6 @@ while IFS= read -r -d '' file; do
     esac
 done < <(find "$share/project" -type f -print0 | sort -z)
 chmod +x "$target/.githooks/pre-commit"
-[[ -e $target/CLAUDE.md || -L $target/CLAUDE.md ]] || ln -s AGENTS.md "$target/CLAUDE.md"
 
 while IFS= read -r -d '' file; do
     rel="${file#"$share/bundle/"}"

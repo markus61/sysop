@@ -38,7 +38,7 @@ echo "sysop-init"
 "$root/bin/sysop-init" "$project" >"$tmp/init.log" 2>&1 || { cat "$tmp/init.log"; fail "sysop-init exits 0"; }
 check "AGENTS.md, bundle, opencode.jsonc, scripts/README.md exist, no bin/kb" test -f "$project/AGENTS.md" -a ! -e "$project/bin/kb" -a -f "$project/bundle/localhost.md" -a -f "$project/opencode.jsonc" -a -f "$project/scripts/README.md"
 check "install.md, getting-started.md, packaging.md, kb.md and okn.md are in the bundle" test -f "$project/bundle/documentation/getting-started.md" -a -f "$project/bundle/documentation/install.md" -a -f "$project/bundle/documentation/packaging.md" -a -f "$project/bundle/documentation/kb.md" -a -f "$project/bundle/documentation/okn.md"
-check "CLAUDE.md links to AGENTS.md" test "$(readlink "$project/CLAUDE.md")" = AGENTS.md
+check "no CLAUDE.md (OpenCode reads AGENTS.md)" test ! -e "$project/CLAUDE.md" -a ! -L "$project/CLAUDE.md"
 check "initial commit exists" bash -c "git -C '$project' log --oneline | grep -q ."
 check "hooks path is set" test "$(git -C "$project" config core.hooksPath)" = .githooks
 check "no unreplaced @PLACEHOLDER@ in the project" bash -c "! grep -rI -E '@(SCRIPTS_DIR|SYSOP_BIN|VERSION|DATE|STAMP)@' '$project' --exclude-dir=.git"
