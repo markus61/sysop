@@ -103,6 +103,9 @@ put() {
         created=$((created + 1)); echo "created   $dst"
     elif cmp -s "$new" "$dst"; then
         kept=$((kept + 1))
+    elif [[ $kind == managed && $update == true && ! -w $dst ]]; then
+        differs=$((differs + 1))
+        echo "protected $dst (not writable, e.g. root-owned or immutable; unprotect it to update)"
     elif [[ $kind == managed && $update == true ]]; then
         mkdir -p "$backup_dir/$(dirname "$rel")"
         [[ -f $target/.sysop-update/.gitignore ]] || echo '*' > "$target/.sysop-update/.gitignore"

@@ -64,8 +64,11 @@ echo "local edit" >> "$project/bundle/documentation/index.md"
 echo "local edit" >> "$project/bundle/documentation/install.md"
 check "--update refuses uncommitted changes" bash -c "! '$root/bin/sysop-init' --update '$project' && grep -q 'local edit' '$project/AGENTS.md'"
 printf '# local pages\nbundle/documentation/install.md  # adapted\n' > "$project/.sysop-keep"
+echo "local edit" >> "$project/INIT.md"; chmod a-w "$project/INIT.md"
 git -C "$project" add -A && git -C "$project" commit -q --no-verify -m "local edits"
-"$root/bin/sysop-init" --update "$project" >"$tmp/update.log" 2>&1
+if "$root/bin/sysop-init" --update "$project" >"$tmp/update.log" 2>&1; then ok "--update succeeds with a write-protected managed file"; else cat "$tmp/update.log"; fail "--update succeeds with a write-protected managed file"; fi
+check "--update leaves write-protected managed files alone" grep -q 'local edit' "$project/INIT.md"
+chmod u+w "$project/INIT.md"
 check "--update restores managed files" bash -c "! grep -q 'local edit' '$project/AGENTS.md'"
 check "--update backs up replaced files" bash -c "grep -q 'local edit' '$project'/.sysop-update/*/AGENTS.md"
 check "--update keeps seeded bundle files" bash -c "grep -q 'local edit' '$project/bundle/index.md' && grep -q 'local edit' '$project/bundle/documentation/index.md'"
