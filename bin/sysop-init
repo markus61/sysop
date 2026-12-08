@@ -13,7 +13,9 @@
 #   AGENTS.md, INIT.md, Makefile, .githooks/, bundle/agents/opencode.md,
 #   bundle/agents/sysop.md, bundle/documentation/install.md,
 #   bundle/documentation/packaging.md, bundle/documentation/sysop.md, bundle/documentation/kb.md,
-#   bundle/documentation/okn.md, bundle/documentation/getting-started.md.
+#   bundle/documentation/okn.md, bundle/documentation/getting-started.md,
+#   bundle/documentation/interactive-agents.md, bundle/documentation/sysop-remote.md,
+#   bundle/documentation/ssh-forwarding.md.
 # kb is not copied: the package installs it system-wide (make install).
 # Everything else is seeded once and never overwritten (it holds this machine's
 # facts): the rest of the bundle, opencode.jsonc, scripts/.
@@ -101,7 +103,7 @@ chmod +x "$target/.githooks/pre-commit"
 while IFS= read -r -d '' file; do
     rel="${file#"$share/bundle/"}"
     case "$rel" in
-        agents/opencode.md|agents/sysop.md|documentation/install.md|documentation/packaging.md|documentation/sysop.md|documentation/kb.md|documentation/okn.md|documentation/getting-started.md) kind=managed ;;
+        agents/opencode.md|agents/sysop.md|documentation/install.md|documentation/packaging.md|documentation/sysop.md|documentation/kb.md|documentation/okn.md|documentation/getting-started.md|documentation/interactive-agents.md|documentation/sysop-remote.md|documentation/ssh-forwarding.md) kind=managed ;;
         *) kind=seed ;;
     esac
     put "$file" "$target/bundle/$rel" "$kind"
