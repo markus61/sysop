@@ -71,7 +71,7 @@ check "CLAUDE.md links to AGENTS.md" test "$(readlink "$project/CLAUDE.md")" = A
 check "initial commit exists" bash -c "git -C '$project' log --oneline | grep -q ."
 check "hooks path is set" test "$(git -C "$project" config core.hooksPath)" = .githooks
 check "no unreplaced @PLACEHOLDER@ in the project" bash -c "! grep -rI -E '@(SCRIPTS_DIR|SYSOP_BIN|VERSION|DATE|STAMP)@' '$project' --exclude-dir=.git"
-check "agent rules forbid unreviewed privilege escalation" bash -c "grep -q 'An agent never runs' '$project/AGENTS.md' && grep -q '/dev/tty' '$project/AGENTS.md'"
+check "agent rules forbid unreviewed privilege escalation" bash -c "grep -q 'An agent never invokes' '$project/AGENTS.md' && grep -q 'signed approval' '$project/AGENTS.md'"
 check "project registered for sysop" test "$(head -n 1 "$XDG_CONFIG_HOME/sysop/project")" = "$project"
 
 check "new bundle declares OKF 0.3" grep -qx 'okf_version: "0.3"' "$project/bundle/index.md"

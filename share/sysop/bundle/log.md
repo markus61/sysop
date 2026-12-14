@@ -1,6 +1,7 @@
 # Directory Update Log
 
 ## 2026-12-14
+* **Root approval**: The [sysop wrapper](documentation/sysop.md#approval-in-local-pi-gui) now requires one signed approval over a live local Pi backchannel for any privileged apply or undo. The extension supports local and SSH targets and returns the result to the approving session.
 * **Package 0.2.2 updates**: Expanded the [install guide](documentation/install.md) with exact-version Debian installation, optional checksum verification, source-install alternatives, and per-project refresh, review and validation steps.
 
 ## @DATE@

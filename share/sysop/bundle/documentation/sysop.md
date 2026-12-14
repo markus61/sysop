@@ -4,7 +4,7 @@ title: sysop
 description: The sysop wrapper (`sysop` on `PATH`) that runs Pi locally in this project non-interactively, relays answers (--answer) and runs reviewed scripts in `scripts/` as root (--sudo, --sudo --undo, --list), with ledger, logs and feedback to the agent.
 tags: [documentation, sysop, wrapper, pi, sudo, undo]
 status: stable
-generated: { by: "pi/gpt-6.1-sol", at: "2026-12-14T18:16:15Z" }
+generated: { by: "pi/gpt-6.2-sol", at: "2026-12-14T22:54:27Z" }
 sources:
   - id: script
     resource: file://@SYSOP_BIN@
@@ -16,8 +16,8 @@ sources:
 Bash wrapper around local `pi --mode json` runs. Pi always runs as the calling
 user, including root-result follow-ups. The wrapper never impersonates a
 `sysop` account and needs no passwordless account-switching rule. Only reviewed
-scripts run as root through `--sudo`, after terminal confirmation. No agent
-server or system service is needed. See [Install](install.md) for setup.[^script]
+scripts run as root through `--sudo`, with one signed approval from the live
+Pi backchannel. No agent server or system service is needed. See [Install](install.md) for setup.[^script]
 
 Pi emits the exact session ID in its JSON header. The wrapper displays completed
 assistant text, discards tool payloads/thinking/deltas before temporary spooling,
@@ -28,8 +28,8 @@ retries remain successful. Temporary files are cleaned up on exit.[^script]
 
 Pi's root rules in `AGENTS.md` are agent instructions, not an enforced permission
 sandbox. The wrapper is outside `scripts/` and never runs an agent as root;
-root scripts run only through the reviewed sudo workflow with human terminal
-confirmation (read-only `--sudo --list` needs no confirmation).
+root scripts run only through the approved sudo workflow (read-only
+`--sudo --list` needs no approval).
 It sets `AI_AGENT=sysop`, so `kb context` prints the rules in
 [Agent sysop](/agents/sysop.md), and it always starts in the repository
 checkout. Its header comments and `sysop --help` are the short reference; this
@@ -85,9 +85,24 @@ risk assessment and ends with
 `Needs root: sysop --sudo` plus one line describing the root action. Only a
 genuine ambiguity preventing safe preparation calls for a plain-text
 `Needs answer: sysop --answer "<choice>"`. Actual execution still requires the
-human's terminal review and confirmation (see [Agent sysop](/agents/sysop.md)).
+human's review in an interactive Pi session (see [Agent sysop](/agents/sysop.md)).
 These are model instructions, not proof that a generated script is correct or
 a permission sandbox; review the script before confirming it.
+
+# Approval in local pi-gui
+
+Load the package's `pi/sysop-approval.ts` extension in local Pi and set
+`SYSOP_APPROVAL_KEY` to an absolute signing-key path. Provision the matching
+public key in a root-owned `/etc/sysop/approvers` allowed-signers file under
+principal `sysop-approver` on every target. Prefer a key that requires operator
+presence or confirmation. No signing key belongs on the execution host.
+
+The `sysop_approval` tool uses the current session to present the risk assessment
+and a private file with the exact snapshot for review. It can start local sysop
+or use SSH with strict host-key checking to start the installed sysop on a target.
+The project, script, undo and resolution must already be on the target. The
+tool passes `--no-continue`, returning stdout, stderr and status directly to the
+current session without launching Pi on the target. `--sudo --list` is standalone.[^script]
 
 # How `--sudo` works
 
@@ -99,21 +114,21 @@ a permission sandbox; review the script before confirming it.
    newest by modification time with a Bash shebang wins (`.undo` files stand for
    their script; data files are ignored), so scripts written by `pi` or pi-gui
    work too. Helpers are not detected; name the main script if a helper is newer.
-3. **Staging and review.** The script concept `bundle/resolutions/<script>.md`
-   must exist, or nothing runs. The changed script, undo, concept and the
-   session's data files are staged and shown exactly as staged, with the kind (`change script with
-   undo`, `read-only`, `NO UNDO SCRIPT`) and notes (already applied and not
-   undone, files committed with it). Warnings appear when a non-read-only script
-   never calls `etckeeper commit` or has no undo. Staged changes that sysop did
-   not make abort the run. Staged changes elsewhere in the project (for example bundle edits) are left alone.
-4. **Confirmation.** The answer is read from `/dev/tty`, so an agent's shell can
-   neither see nor give it. There is no override. `y` commits the staged files, and only those,
-   to the project repository (`sysop: <script> (confirmed by <user>)`; the
-   pre-commit hook is skipped, because it validates the bundle) and `n` unstages them. Whatever ends
-   the run, nothing stays staged.
-5. **Root run.** `git archive` of the commit, limited to `scripts/`, goes through `sudo bash` and is
-   unpacked in a temporary directory, so exactly the reviewed commit runs, with
-   stdin from `/dev/null`. Around the script a read-only record is taken: `/etc`
+3. **Staging and review.** The script concept must exist. Sysop stages the
+   selected files, pins a Git snapshot and sends a bounded review with the
+   complete text of the archive contents (including helpers), the concept and
+   warnings. It refuses snapshots it cannot fully review. Unrelated staged
+   changes elsewhere in the project are not included in the commit.
+4. **Confirmation.** Sysop verifies a signature on its unique challenge over
+   the same input/output channel. The signed request binds the target, project,
+   script, action and archive digest. Missing, invalid or replayed signatures
+   fail closed. Sysop commits only the pinned inputs, then challenges the
+   channel again just before sudo; if it was closed, nothing runs. No terminal
+   confirmation or bypass is supported.
+5. **Root run.** The root runner checks the archived bytes against the approved
+   digest before extracting and running the script with stdin from `/dev/null`.
+   `sudo -n` needs existing non-interactive authorization; Pi does not collect
+   sudo passwords. Around the script a read-only record is taken: `/etc`
    HEAD and uncommitted files before and after (with the `git revert` command
    that undoes the `/etc` commit), and added, upgraded or removed packages. It
    warns when the script left `/etc` dirty.
@@ -161,8 +176,9 @@ decides what `sysop --sudo --undo` does next.
 
 Installed by the package as `sysop` in `$PREFIX/bin` on your `PATH`.
 Agent runs require Pi configured for your account, `git`, `jq` and `flock`
-(Debian `util-linux`). `less` is an optional pager; reviewed root execution
-needs `sudo` and a terminal.
+(Debian `util-linux`). Reviewed root execution needs `sudo`, Python 3 and
+OpenSSH's `ssh-keygen` for signature verification. The wrapper's backchannel
+is not an OS-level restriction on sudo or a sandbox for the approval key.
 
 # Undo
 

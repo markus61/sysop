@@ -32,7 +32,7 @@ test:
 	@bash tests/run.sh
 
 doctor:
-	@for t in bash git make jq kb "$${PI_BIN:-pi}" sudo flock python3 etckeeper less dpkg-deb; do \
+	@for t in bash git make jq kb "$${PI_BIN:-pi}" sudo ssh ssh-keygen flock python3 etckeeper dpkg-deb; do \
 		if path=$$(command -v -- "$$t") && test -f "$$path" && test -x "$$path"; then printf '  ok       %s\n' "$$t"; \
 		else printf '  missing  %s\n' "$$t"; fi; done
 	@if python3 -c 'import sys, yaml; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then \
@@ -43,7 +43,7 @@ doctor:
 		if test -r "$$scanner"; then printf '  ok       %s\n' "$$scanner"; else printf '  missing  %s\n' "$$scanner"; fi
 	@echo "Runtime: Pi (pi on PATH or PI_BIN) with caller credentials, jq and flock."
 	@echo "Bundle tooling: git, make, kb, Python 3.9+ with PyYAML, the OKF scanner and validator."
-	@echo "Reviewed root runs: sudo. Optional: etckeeper and less. Package builds: dpkg-deb."
+	@echo "Reviewed root runs: sudo and OpenSSH. Optional: etckeeper. Package builds: dpkg-deb."
 
 install:
 	install -d $(BINDIR) $(DATADIR)

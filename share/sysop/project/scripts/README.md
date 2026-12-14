@@ -9,7 +9,7 @@ script is documented by a `type: Resolution` concept in the bundle under
   from its own directory (`BASH_SOURCE`) all sit in this directory.
 - Root scripts are idempotent, commit `/etc` with etckeeper themselves, and have
   a `<script>.undo` (or declare `# sysop: read-only`).
-- `sysop --sudo` runs the calling user's newest script: it commits what the
-  user confirms (script, undo and script concept), runs that commit as root,
-  increments `runs:` in the script concept and feeds the output back to the
-  session that wrote the script.
+- Use the local Pi `sysop_approval` tool to review and approve a named script
+  on the target. `sysop --sudo` requires a live signed approval, commits the
+  reviewed inputs and runs the approved snapshot. It increments `runs:` in
+  the script concept and returns the output to the approving session.

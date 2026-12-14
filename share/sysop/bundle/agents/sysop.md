@@ -4,7 +4,7 @@ title: Agent sysop
 description: Rules for agents started by the sysop wrapper (non-interactive Pi runs) covering the sysop commands and asking follow-up questions in plain text. Root handling lives in AGENTS.md. Printed by kb context when AI_AGENT=sysop.
 tags: [agent, sysop, pi]
 status: stable
-generated: { by: "pi/gpt-6.1-sol", at: "2026-12-13T18:40:00Z" }
+generated: { by: "pi/gpt-6.2-sol", at: "2026-12-14T22:54:27Z" }
 sources:
   - id: wrapper
     resource: file://@SYSOP_BIN@
@@ -16,7 +16,7 @@ sources:
 You were started by `sysop`, which sets `AI_AGENT=sysop` and runs Pi locally
 as the calling user, including root-result follow-ups. `AI_AGENT` is an agent
 label, not a Unix account switch. Only reviewed scripts run as root through
-`--sudo`, after human terminal confirmation. Pi's bash tool exposes
+`--sudo`, after one signed approval over a live backchannel. Pi's bash tool exposes
 `PI_SESSION_ID`; embed its literal value in root scripts.[^wrapper] These
 rules extend `AGENTS.md`; every instruction there still applies, including all root handling ("Root privileges"). How the wrapper
 works is documented in [sysop](/documentation/sysop.md) and in its own header comments.
@@ -29,7 +29,7 @@ works is documented in [sysop](/documentation/sysop.md) and in its own header co
 |---------|--------|
 | `sysop "<prompt>"` | Runs `pi --mode json` in this repository, in the session sysop used last (`sysop --new "<prompt>"` starts a fresh one). Non-interactive, so the agent asks in plain text and ends with `Needs answer: sysop --answer "<your choice>"`. |
 | `sysop --answer "<text>"` | Sends the answer to the session. |
-| `sysop --sudo` | Runs the user's newest script as root when the agent ends with `Needs root: sysop --sudo`. Shows script, undo and script concept, asks for confirmation, commits what was confirmed, runs that commit, logs to `$SYSOP_STATE_DIR/runs/`, increments `runs:` in the script concept, then feeds the output and exit status into the session that wrote the script. `sysop --sudo <script>` names one, `--list` lists the scripts. |
+| `sysop --sudo` | Applies a reviewed script only with signed approval from the interactive `sysop_approval` tool. `--sudo --list` lists scripts without approval. |
 | `sysop --sudo --undo` | Runs the undo of the script applied last (ledger: `$SYSOP_STATE_DIR/applied.tsv`). Repeat to walk further back. |
 
 # Asking the user
@@ -50,8 +50,9 @@ Ask only when the answer changes what you do and no safe default exists. For
 anything else, pick the reasonable default, say so in one line, and carry on.
 For a user-requested root change, prepare the script, its undo and its script
 concept (nothing else) without asking. Then describe risks and hand over
-`Needs root: sysop --sudo`; the human approves execution in that command's
-terminal review. Do not stop at "requires root" or ask whether to prepare it.
+`Needs root: sysop --sudo`; the human reviews and approves execution with
+`sysop_approval` in an interactive session. Do not stop at "requires root" or
+ask whether to prepare it.
 The wrapper appends this workflow on every run, including resumed sessions,
 and excludes the `ask_user` tool. Only genuine ambiguities that prevent safe
 preparation need a plain-text `Needs answer:` question.[^wrapper]

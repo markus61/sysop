@@ -4,7 +4,7 @@ title: Install
 description: How to install the Pi-based sysop package, configure Pi and project paths, create or update a machine project, and uninstall the tooling.
 tags: [documentation, install, sysop, package, debian, pi]
 status: draft
-generated: { by: "pi/gpt-6.1-sol", at: "2026-12-14T20:15:01Z" }
+generated: { by: "pi/gpt-6.2-sol", at: "2026-12-14T22:54:27Z" }
 sources:
   - id: wrapper
     resource: file://@SYSOP_BIN@
@@ -28,15 +28,15 @@ scripts and machine facts belong to each machine's project, not this package.
 
 The wrapper runs Pi locally as the calling user, including root-result
 follow-ups. It never switches to a `sysop` account. Only reviewed scripts run
-as root through `--sudo`, after terminal confirmation. No agent server, systemd
-unit, server password or agent-specific configuration template is shipped.[^wrapper]
+as root through `--sudo`, with a signed approval from the live Pi backchannel.
+No agent server or systemd unit is shipped.[^wrapper]
 
 # Requirements
 
 | Tool or configuration | Needed for | Setup |
 |---|---|---|
 | `bash`, `git`, `jq`, `make`, standard GNU utilities | Wrapper, project creation, checks and hooks | Debian packages; `dpkg` is needed for package builds |
-| `sudo` | Reviewed root execution only | Debian `sudo` package; the human must be authorized to run the reviewed root runner |
+| `sudo`, `ssh-keygen` | Reviewed root execution only | Debian `sudo` and `openssh-client` packages; install the approval public key and use existing non-interactive sudo authorization |
 | `flock` | One Pi run per state directory, preventing ambiguous script attribution | Debian `util-linux` package |
 | Pi CLI and its runtime | Local agent runs | Install from <https://pi.dev>; use a binary on your `PATH`, or set `PI_BIN` to an absolute path[^pi] |
 | Pi model credentials | Model access | Configure Pi for your own account; keep secrets outside the project and bundle |
@@ -44,7 +44,6 @@ unit, server password or agent-specific configuration template is shipped.[^wrap
 | [kb](kb.md) and the `okf-consume` skill's scanner | Direct bundle reads, concept discovery and project checks | `kb` is supplied by this package; install the skill separately |
 | Python 3.9+, PyYAML and the `okf-generate` skill's validator | OKF 0.3 validation in `make check`, the commit hook and `kb validate` | Debian packages `python3` and `python3-yaml`; install the skill separately |
 | `etckeeper` | Optional `/etc` history and rollback records | Debian `etckeeper` package |
-| `less` | Optional review pager | Debian `less` package |
 
 To validate a project bundle directly, run this from the project directory:
 
@@ -62,9 +61,10 @@ credentials or project permissions work. The Debian package installs the
 declared APT dependencies; install Pi and both OKF skills separately. Make `pi` available on
 the caller's `PATH` or set `PI_BIN` before running `sysop`.[^pi]
 
-Root setup remains a reviewed machine-project script. Before Pi is configured,
-a human can run `sysop --sudo --no-continue <setup-script>` without an agent
-follow-up. The package does not provide or execute such a script automatically.
+Root setup remains a reviewed machine-project script. A target does not need
+Pi, but `--no-continue` does not bypass the approval requirement. Set up the
+[local approval extension and target trust](sysop.md#approval-in-local-pi-gui)
+before attempting a privileged run.
 
 # Install the package
 
@@ -151,13 +151,13 @@ package alone does not update existing projects.[^packaging][^init]
 ## 1. Install the new package
 
 From the sysop source checkout, build and install the desired version. For
-version 0.2.2:
+version 0.2.5:
 
 ```bash
 cd /path/to/sysop
 make check
 make deb
-sudo apt install ./dist/sysop_0.2.2_all.deb
+sudo apt install ./dist/sysop_0.2.5_all.deb
 sysop --version
 ```
 
@@ -167,7 +167,7 @@ older packages in `dist/`. If its checksum file is available, verify it from
 the checkout before installation:
 
 ```bash
-sha256sum -c dist/sysop_0.2.2_all.deb.sha256
+sha256sum -c dist/sysop_0.2.5_all.deb.sha256
 ```
 
 A checksum detects corruption; it does not authenticate an untrusted package
@@ -201,7 +201,7 @@ git diff                        # review refreshed files and any migration work
 make check
 # After reviewing, stage only the intended files and commit them:
 git add <reviewed-files>
-git commit -m "Update sysop project to 0.2.2"
+git commit -m "Update sysop project to 0.2.5"
 ```
 
 Alternatively, invoke `sysop-init --update ~/src/localhost` from any directory,
@@ -241,7 +241,7 @@ does not stop services or remove files from `/etc`.
 
 Existing agent sessions are not converted. Start with `sysop --new` after
 migration. Keep the ledger and logs while an undo may be needed; an old run can
-be undone without a Pi follow-up using `--sudo --undo --no-continue`.
+be undone from the `sysop_approval` tool, which does not need the original Pi session.
 
 # Uninstall
 

@@ -216,7 +216,7 @@ test "$(<"$tmp/relative-state/last-session")" = pi-test-1
 
 # Root workflow end to end: the user's newest script, its script concept, a
 # mocked sudo, the run count and feedback into a session of Pi's default store
-# (as written by pi or pi-gui). script(1) supplies the /dev/tty for the answer.
+# (as written by pi or pi-gui). The client signs real challenges using a test key.
 export TEST_UID="$(/usr/bin/id -u)" SYSOP_PATH="$tmp/rootproj" SYSOP_STATE_DIR="$tmp/rootstate"
 export OKF_BUNDLE="$SYSOP_PATH/bundle" SYSOP_ETC_DIR="$tmp/etc"
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@localhost GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@localhost
@@ -225,9 +225,13 @@ printf '# Instructions\n' > "$SYSOP_PATH/AGENTS.md"
 git -C "$SYSOP_PATH" init -q
 git -C "$SYSOP_PATH" add AGENTS.md
 git -C "$SYSOP_PATH" commit -qm init
-printf '#!/bin/sh\ncat\n' > "$tmp/bin/less"
-printf '#!/usr/bin/env bash\nexec "$@"\n' > "$tmp/bin/fake-sudo"
-chmod +x "$tmp/bin/less" "$tmp/bin/fake-sudo"
+export TEST_REAL_SSH_KEYGEN="$(command -v ssh-keygen)" TEST_APPROVAL_DIR="$tmp" TEST_SUDO_CALLS="$tmp/sudo.calls"
+"$TEST_REAL_SSH_KEYGEN" -q -t ed25519 -N '' -f "$tmp/approval-key"
+printf 'sysop-approver %s\n' "$(<"$tmp/approval-key.pub")" > "$tmp/approvers"
+# Redirect ONLY the fixed trust file into the test fixture, using real verification.
+printf '#!/usr/bin/env bash\n[[ $1 == -Y && $2 == verify && $3 == -f && $4 == /etc/sysop/approvers ]] || exit 99\nshift 4\nexec "$TEST_REAL_SSH_KEYGEN" -Y verify -f "$TEST_APPROVAL_DIR/approvers" "$@"\n' > "$tmp/bin/ssh-keygen"
+printf '#!/usr/bin/env bash\n[[ $1 == -n ]] || exit 99\necho sudo >> "$TEST_SUDO_CALLS"\nshift\nexec "$@"\n' > "$tmp/bin/fake-sudo"
+chmod +x "$tmp/bin/ssh-keygen" "$tmp/bin/fake-sudo"
 export SUDO_BIN="$tmp/bin/fake-sudo"
 gui_dir="$PI_CODING_AGENT_DIR/sessions/--rootproj--"
 mkdir -p "$gui_dir"
@@ -240,7 +244,47 @@ write_script() {
 concept() {
   printf -- '---\ntype: Resolution\ntitle: %s\ndescription: Test script.\ntags: [resolution, root]\nruns: 0\n---\n\n# Overview\n\nTest.\n' "$1" > "$OKF_BUNDLE/resolutions/$1.md"
 }
-sudo_run() { printf 'y\n' | script -qec "$(printf '%q ' "$root/bin/sysop" --sudo "$@")" /dev/null > "$tmp/sudo.out" 2>&1; }
+sudo_run() {
+  python3 - "$root/bin/sysop" --sudo "$@" > "$tmp/sudo.out" 2>&1 <<'PY'
+import base64, json, os, pathlib, subprocess, sys
+
+folder = pathlib.Path(os.environ['TEST_APPROVAL_DIR'])
+p = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+line = p.stdout.readline()
+if line:
+    request = json.loads(line)
+    assert request['protocol'] == 'sysop-approval-v1' and len(request['sha256']) == 64
+    mode = os.environ.get('TEST_APPROVAL_MODE', 'sign')
+    if mode == 'replay':
+        p.stdin.write((folder / 'last-signature').read_bytes())
+    elif mode == 'plain-y':
+        p.stdin.write(b'y\n')
+    elif mode != 'deny':
+        if mode == 'mutate':
+            target = pathlib.Path(request['project']) / 'scripts' / request['script']
+            target.write_text('#!/bin/bash\necho WRONG-SNAPSHOT\n')
+        signed = subprocess.check_output([
+            os.environ['TEST_REAL_SSH_KEYGEN'], '-Y', 'sign', '-f', str(folder / 'approval-key'),
+            '-n', 'sysop-approval-v1', '-'], input=line)
+        wire = base64.b64encode(signed) + b'\n'
+        (folder / 'last-signature').write_bytes(wire)
+        p.stdin.write(wire)
+    p.stdin.flush()
+    if mode in ('deny', 'plain-y', 'replay', 'disconnect'):
+        p.stdin.close()
+    else:
+        ready = p.stdout.readline()
+        prefix = b'sysop-ready-v1 '
+        if ready.startswith(prefix):
+            p.stdin.write(ready.removeprefix(prefix))
+            p.stdin.flush()
+        elif ready:
+            sys.stdout.buffer.write(ready)
+for chunk in p.stdout:
+    sys.stdout.buffer.write(chunk)
+sys.exit(p.wait())
+PY
+}
 write_script older-fix 0
 concept older-fix
 sleep 0.05
@@ -253,13 +297,26 @@ grep -q 'no script concept' "$tmp/sudo.out"
 if TEST_UID=99999 sudo_run; then echo "FAIL: ran another user's script"; exit 1; fi
 grep -q 'no script of yours' "$tmp/sudo.out"
 concept fix-one
+for mode in deny plain-y; do
+  if TEST_APPROVAL_MODE="$mode" sudo_run; then echo "FAIL: ran without signed approval"; exit 1; fi
+  grep -Eq 'no valid approval|invalid approval signature|untrusted approval' "$tmp/sudo.out" || { cat "$tmp/sudo.out"; exit 1; }
+  test ! -e "$TEST_SUDO_CALLS"
+  git -C "$SYSOP_PATH" diff --cached --quiet
+  grep -qx 'runs: 0' "$OKF_BUNDLE/resolutions/fix-one.md"
+done
 sudo_run || { cat "$tmp/sudo.out"; exit 1; }
-grep -q 'root says fix-one' "$tmp/sudo.out"
+grep -qx 'root says fix-one' "$tmp/sudo.out"
+if TEST_APPROVAL_MODE=replay sudo_run --no-continue fix-one; then echo 'FAIL: accepted a replay'; exit 1; fi
+grep -q 'untrusted approval' "$tmp/sudo.out" || { cat "$tmp/sudo.out"; exit 1; }
+test "$(wc -l < "$TEST_SUDO_CALLS")" = 1
+if TEST_APPROVAL_MODE=disconnect sudo_run --no-continue fix-one; then echo 'FAIL: ran after disconnect'; exit 1; fi
+grep -q 'backchannel closed before sudo' "$tmp/sudo.out" || { cat "$tmp/sudo.out"; exit 1; }
+test "$(wc -l < "$TEST_SUDO_CALLS")" = 1
 grep -qx 'runs: 1' "$OKF_BUNDLE/resolutions/fix-one.md"
 grep -qx 'runs: 0' "$OKF_BUNDLE/resolutions/older-fix.md"
 test -z "$(git -C "$SYSOP_PATH" status --porcelain -- bundle/resolutions/fix-one.md scripts/fix-one scripts/fix-one.undo)"
 git -C "$SYSOP_PATH" log --format=%s | grep -q '^sysop: fix-one run 1 (exit 0'
-git -C "$SYSOP_PATH" log --format=%s | grep -q '^sysop: fix-one (confirmed by'
+git -C "$SYSOP_PATH" log --format=%s | grep -q '^sysop: fix-one (approved via Pi;'
 # The result went into the pi/pi-gui session that wrote the script.
 grep -qx "$gui_dir/2026-01-01T00-00-00_gui-session-1.jsonl" "$SYSOP_STATE_DIR/argv"
 grep -q 'Exit status: 0' "$SYSOP_STATE_DIR/argv"
@@ -274,6 +331,18 @@ grep -q 'Exit status: 3' "$SYSOP_STATE_DIR/argv"
 grep -q 'FAILED' "$SYSOP_STATE_DIR/argv"
 sudo_run fix-one || { cat "$tmp/sudo.out"; exit 1; }
 grep -qx 'runs: 2' "$OKF_BUNDLE/resolutions/fix-one.md"
+write_script fix-pinned 0
+concept fix-pinned
+printf 'helper visible in archive\n' > "$SYSOP_PATH/scripts/helper"
+git -C "$SYSOP_PATH" add scripts/helper
+git -C "$SYSOP_PATH" commit -qm helper
+TEST_APPROVAL_MODE=mutate sudo_run --no-continue fix-pinned || { cat "$tmp/sudo.out"; exit 1; }
+grep -qx 'root says fix-pinned' "$tmp/sudo.out"
+! grep -q WRONG-SNAPSHOT "$tmp/sudo.out"
+git -C "$SYSOP_PATH" show HEAD:scripts/fix-pinned | grep -q 'root says fix-pinned'
+if TEST_APPROVAL_MODE=deny sudo_run --no-continue --undo; then echo 'FAIL: undid without approval'; exit 1; fi
+sudo_run --no-continue --undo || { cat "$tmp/sudo.out"; exit 1; }
+grep -qx 'undo fix-pinned' "$tmp/sudo.out"
 # Older concepts without runs: start from their dated "# Runs" rows.
 (
   source <(awk '/^# --- main / {exit} {print}' "$root/bin/sysop")

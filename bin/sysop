@@ -35,10 +35,8 @@
 #      .undo counting for its script) in the scripts directory,
 #   2. requires its script concept bundle/resolutions/<script>.md, stages the
 #      new or changed script, undo and concept, and shows them exactly as staged,
-#   3. asks for confirmation on your terminal (/dev/tty, so an agent's shell
-#      cannot answer). `y` commits what was shown (review and commit are one
-#      action) and `n` unstages it again,
-#   4. runs that commit (git archive) as root with sudo,
+#   3. requests a one-run signed approval over the Pi backchannel,
+#   4. commits and runs the approved archive as root with sudo,
 #   5. logs script, output and exit status under $STATE_DIR/runs/ (outside the
 #      bundle, owned by you), appends the run to the ledger
 #      ($STATE_DIR/applied.tsv) and increments `runs:` in the script concept
@@ -113,6 +111,8 @@ readonly SESSIONS_DIR="$STATE_DIR/sessions"
 readonly PI_SESSIONS_DIR="$STATE_DIR/pi-sessions"
 readonly LEDGER_FILE="$STATE_DIR/applied.tsv"
 readonly FEEDBACK_MAX_LINES=200
+readonly APPROVAL_NAMESPACE=sysop-approval-v1
+readonly APPROVAL_SIGNERS=/etc/sysop/approvers
 
 # Runs as root through `sudo bash -c`. The snapshot arrives as a tar stream on
 # stdin. Arguments: $1 script (relative to the snapshot root), $2 /etc dir.
@@ -121,10 +121,13 @@ readonly FEEDBACK_MAX_LINES=200
 # sort and comm run with LC_ALL=C: under en_GB.UTF-8 they disagree on the order
 # of the real dpkg list and comm warns "not in sorted order".
 readonly ROOT_RUNNER='
-script=$1; etc_dir=$2
+script=$1; etc_dir=$2; expected=$3
 tmp=$(mktemp -d) || exit 1
 trap "rm -rf \"$tmp\"" EXIT
-tar -x --no-same-owner -C "$tmp" || exit 1
+cat > "$tmp/snapshot.tar" || exit 1
+actual=$(sha256sum "$tmp/snapshot.tar") || exit 1
+[ "${actual%% *}" = "$expected" ] || { echo "sysop: archive integrity check failed" >&2; exit 1; }
+mkdir "$tmp/work" && tar -x --no-same-owner -C "$tmp/work" -f "$tmp/snapshot.tar" || exit 1
 
 etc_head() { git -C "$etc_dir" rev-parse --short HEAD 2>/dev/null || echo none; }
 etc_dirty() { git -C "$etc_dir" status --porcelain 2>/dev/null | wc -l; }
@@ -133,7 +136,7 @@ cap() { head -n 20; }
 
 pre_head=$(etc_head); pre_dirty=$(etc_dirty); pre_packages=$(packages)
 
-( cd "$tmp" && bash "$script" </dev/null )
+( cd "$tmp/work" && bash -- "$script" </dev/null )
 run_status=$?
 
 post_head=$(etc_head); post_dirty=$(etc_dirty); post_packages=$(packages)
@@ -174,22 +177,19 @@ answer it in the session sysop just used:
 
     sysop --answer "use the second option"
 
-Root: when the agent ends with "Needs root: sysop --sudo", run
+Root: when the agent ends with "Needs root: sysop --sudo", use the
+sysop_approval tool in an interactive Pi session. It requests confirmation for
+one apply or undo on the selected local or SSH host and returns the result to
+that session. Direct terminal confirmation is not supported. The execution
+host needs non-interactive sudo authorization, independent of Pi approval.
 
-    sysop --sudo            your newest script in the scripts directory
-    sysop --sudo --undo     the undo of the script applied last
-
-sysop shows the script, its undo and its script concept
-(bundle/resolutions/<script>.md), asks you to confirm, commits what you
-confirmed to the project repository, runs that commit as root, logs it in
-$SYSOP_STATE_DIR/runs/, increments runs: in the script concept and sends the
-output and exit status with a local Pi invocation to the session named by
-SESSION_ID in the script (also sessions started by pi or pi-gui).
-Without a script name your newest script (owned by you) runs.
---no-continue skips that last step. --list shows the scripts in the scripts directory.
+--sudo commits and runs the approved snapshot, logs in $SYSOP_STATE_DIR/runs/
+and counts applies in the script concept. --undo selects the last undoable
+apply. --no-continue skips the legacy Pi subprocess follow-up. --sudo --list
+shows scripts without requiring approval.
 
 Pi always runs as the calling user, without switching accounts.
-Only reviewed root scripts use sudo, after terminal confirmation.
+Privileged runs require a live signed approval from the Pi backchannel.
 Agent: pi on your PATH (override PI_BIN). No agent server is needed.
 Configure Pi credentials for your own account. The project, scripts and state
 paths must be accessible to you.
@@ -412,7 +412,9 @@ session_exists() {
 choose_feedback_session() {
   local sid
   sid="$(session_id_of_text "$(object_text "$1")")"
-  if [ -n "$sid" ]; then
+  if [ "$continue_session" = false ]; then
+    review_notes+="result : no Pi subprocess; output and status return on this channel"$'\n'
+  elif [ -n "$sid" ]; then
     feedback_session="$sid"
     review_notes+="result : goes to session $sid (SESSION_ID of the script)"$'\n'
   elif [ -n "$feedback_session" ]; then
@@ -529,13 +531,15 @@ stage_session_files() {
   if [ -n "${concept_rel:-}" ] && [ -n "$(sgit status --porcelain -- "$concept_file")" ]; then
     dirty+=("$concept_file")
   fi
-  staged_files=("${dirty[@]}")
-  [ "${#staged_files[@]}" -gt 0 ] || return 0
   sgit diff --cached --quiet -- . ||
     die "the index has staged changes in $SCRIPTS_DIR. Commit or reset them first"
+  if [ -n "$concept_rel" ]; then
+    sgit diff --cached --quiet -- "$concept_file" ||
+      die "the script concept already has staged changes. Commit or reset them first"
+  fi
+  staged_files=("${dirty[@]}")
+  [ "${#staged_files[@]}" -gt 0 ] || return 0
   sgit add -- "${staged_files[@]}"
-  # Whatever ends the run (decline, error, ctrl-c), never leave files staged.
-  trap unstage_session_files EXIT
 }
 
 # Commits the staged files (what the user just confirmed) and forgets them, so
@@ -545,7 +549,9 @@ commit_staged_files() {
   # Only these files, even if the user staged other things in the project. The
   # pre-commit hook validates the bundle, which has nothing to do with this
   # commit and must not block a run that was just confirmed.
-  sgit commit -q --no-verify -m "sysop: $1 (confirmed by $(id -un))" -m "Files: ${staged_files[*]}" -- "${staged_files[@]}"
+  [ "$(sgit rev-parse HEAD)" = "$approval_parent" ] || die "HEAD changed during review; retry"
+  GIT_INDEX_FILE="$approval_dir/index" sgit commit -q --no-verify \
+    -m "sysop: $1 (approved via Pi; requested by $(id -un))" -m "Files: ${staged_files[*]}"
   staged_files=()
 }
 
@@ -577,57 +583,114 @@ classify_apply_script() {
   esac
 }
 
-# Shows what will run and asks. $1 object prefix (":./" for the index or
-# "<commit>:./"), then the paths to show. Reads the answer from /dev/tty, so a
-# process without a terminal (an agent's shell) can neither see nor answer it.
-# There is deliberately no override. Returns 1 when the user declines.
+# Pin the snapshot before requesting signed consent. A scratch index preserves
+# unrelated staged changes and prevents git commit from rereading worktree files.
 confirm_root_run() {
-  local prefix=$1 shown_path pager=cat answer="" previous
+  local source=$1 shown_path text signature="" nonce digest
   shift
-  command -v less >/dev/null 2>&1 && pager="less -FRX"
-  {
-    echo "================ sysop --sudo: review ================"
-    echo "action : $run_action"
-    echo "script : $run_script   ($script_origin)"
-    echo "kind   : $script_kind"
-    [ -n "${review_notes:-}" ] && printf '%s' "$review_notes"
-    for shown_path in "$@"; do
-      echo
-      echo "---------- $shown_path ----------"
-      sgit show "$prefix$shown_path"
-    done
-    if [ -n "${concept_file:-}" ]; then
-      echo
-      echo "---------- script concept: $concept_file ----------"
-      cat -- "$concept_file"
+  approval_parent="$(sgit rev-parse HEAD)"
+  if [ "$source" = index ]; then
+    approved_tree="$approval_parent"
+    if [ "${#staged_files[@]}" -gt 0 ]; then
+      approved_tree="$(sgit write-tree)"
+      GIT_INDEX_FILE="$approval_dir/index" sgit read-tree "$approval_parent"
+      sgit diff --binary --no-relative --no-ext-diff --no-renames "$approval_parent" "$approved_tree" -- "${staged_files[@]}" |
+        GIT_INDEX_FILE="$approval_dir/index" git -C "$(sgit rev-parse --show-toplevel)" apply --cached ||
+          die "could not pin files for approval"
+      approved_tree="$(GIT_INDEX_FILE="$approval_dir/index" sgit write-tree)"
     fi
-    echo "======================================================"
-  } | $pager >&2
-  for shown_path in "$@"; do
-    local text
-    text="$(object_text "$prefix$shown_path")"
-    declares_read_only_text "$text" && continue
-    calls_etckeeper_commit_text "$text" ||
-      echo "WARNING: $shown_path never calls 'etckeeper commit'. /etc changes would stay uncommitted." >&2
-  done
-  if [ "$run_action" = "apply" ] && [ "$script_kind" = "NO UNDO SCRIPT" ]; then
-    echo "WARNING: this script has no $script_rel.undo and does not declare '# sysop: read-only'." >&2
+  else
+    approved_tree="$source"
   fi
-  if [ "${#staged_files[@]}" -gt 0 ]; then
-    echo "Confirming a commit of:  ${staged_files[*]}" >&2
+  sgit archive --format=tar "$approved_tree" -- . > "$approval_dir/snapshot.tar"
+  digest="$(sha256sum "$approval_dir/snapshot.tar")"
+  approved_digest="${digest%% *}"
+  read -r nonce </proc/sys/kernel/random/uuid
+  {
+    printf 'Action: %s\nScript: %s (%s)\nKind: %s\n' "$run_action" "$run_script" "$script_origin" "$script_kind"
+    printf '%s' "${review_notes:-}"
+    for shown_path in "$@"; do
+      text="$(object_text "$approved_tree:./$shown_path")"
+      declares_read_only_text "$text" || calls_etckeeper_commit_text "$text" ||
+        printf 'WARNING: %s does not call etckeeper commit.\n' "$shown_path"
+    done
+    if [ "$run_action" = apply ] && [ "$script_kind" = "NO UNDO SCRIPT" ]; then
+      printf 'WARNING: this script has no undo and is not declared read-only.\n'
+    fi
+    if [ -n "$concept_file" ]; then
+      printf '\n--- Script concept: %s ---\n' "$concept_file"
+      if [ -n "$concept_rel" ]; then
+        sgit show "$approved_tree:$concept_rel"
+      else
+        head -c 262145 -- "$concept_file"
+      fi
+    fi
+  } > "$approval_dir/notes"
+  python3 - "$approval_dir" "$nonce" "$(hostname)" "$(id -un)" "$SYSOP_PATH" \
+    "$run_action" "$run_script" "$approved_digest" "$@" > "$approval_dir/request" <<'PY' || die "could not make a complete approval request"
+import json, pathlib, sys, tarfile, unicodedata
+
+folder, nonce, host, user, project, action, script, digest, *required = sys.argv[1:]
+folder = pathlib.Path(folder)
+limit = 256 * 1024
+
+def checked_text(value):
+    if any(unicodedata.category(c) in ('Cc', 'Cf', 'Zl', 'Zp') and c not in '\t\n' for c in value):
+        sys.exit('sysop: review contains unsafe display characters')
+    return value
+
+with (folder / 'notes').open('rb') as notes:
+    raw = notes.read(limit + 1)
+size = len(raw)
+review = [checked_text(raw.decode('utf-8'))]
+seen = set()
+with tarfile.open(folder / 'snapshot.tar', mode='r|') as snapshot:
+    for entry in snapshot:
+        name = entry.name
+        if entry.isdir():
+            continue
+        if (not entry.isfile() or name.startswith('/') or '..' in name.split('/')
+                or name in seen or '\n' in name or '\t' in name):
+            sys.exit('sysop: unsupported archive member in review')
+        size += entry.size + len(name) + 32
+        if size > limit:
+            sys.exit('sysop: archive is too large to review')
+        seen.add(name)
+        contents = snapshot.extractfile(entry).read().decode('utf-8')
+        review.extend([f'\n--- {checked_text(name)} (mode {entry.mode:o}) ---\n', checked_text(contents), '\n'])
+if not set([script, *required]).issubset(seen):
+    sys.exit('sysop: a required script or undo is missing from the archive')
+request = dict(protocol='sysop-approval-v1', nonce=nonce, host=checked_text(host),
+               user=checked_text(user), project=checked_text(project), action=action,
+               script=script, sha256=digest, review=''.join(review))
+line = json.dumps(request, ensure_ascii=False)
+if len(line.encode('utf-8')) + 1 > limit:
+    sys.exit('sysop: approval request exceeds the review limit')
+print(line)
+PY
+  cat "$approval_dir/request"
+  if ! IFS= read -r -t 300 -n 16385 signature ||
+     [[ ! "$signature" =~ ^[A-Za-z0-9+/]+={0,2}$ ]] || [ "${#signature}" -gt 16384 ]; then
+    die "no valid approval on the Pi backchannel; nothing was run"
   fi
-  printf 'Run %s as root? [y/N] ' "$run_script" >&2
-  read -r answer </dev/tty || true
-  case "$answer" in
-    y|Y|yes|YES) return 0 ;;
-    *) return 1 ;;
-  esac
+  printf '%s' "$signature" | base64 -d > "$approval_dir/signature" || die "invalid approval signature"
+  ssh-keygen -Y verify -f "$APPROVAL_SIGNERS" -I sysop-approver -n "$APPROVAL_NAMESPACE" \
+    -s "$approval_dir/signature" < "$approval_dir/request" >&2 || die "untrusted approval; nothing was run"
+  approved_at=$SECONDS
 }
 
 # Runs $run_script from $run_commit as root; log_file, run_stamp and
 # root_status are set.
 run_root_script() {
-  local name start
+  local name start ready reply=""
+  sgit diff --quiet "$approved_tree" "$run_commit" -- . || die "committed scripts differ from approved snapshot"
+  [ "$((SECONDS - approved_at))" -lt 15 ] || die "approval expired before sudo; retry in Pi"
+  # Refuse even a valid signature if the client has already disconnected.
+  read -r ready </proc/sys/kernel/random/uuid
+  printf 'sysop-ready-v1 %s\n' "$ready"
+  if ! IFS= read -r -t 5 -n 37 reply || [ "$reply" != "$ready" ]; then
+    die "Pi approval backchannel closed before sudo; nothing was run"
+  fi
   run_stamp="$(date -u +%Y%m%dT%H%M%SZ)"
   name="$(basename "$run_script")"
   mkdir -p "$RUNS_DIR"
@@ -642,15 +705,12 @@ run_root_script() {
     echo "-----"
   } | tee "$log_file" >&2
   start=$SECONDS
-  # The snapshot is a commit, never the working tree, so what was reviewed and
-  # committed is exactly what runs. The pipeline's tee runs as the user, so the
-  # log is user-owned. sudo prompts on the tty even with stdin and stdout
-  # redirected.
+  # The root runner verifies the bytes before it unpacks or executes them.
   set +e
-  sgit archive "$run_commit" -- . |
-    "$SUDO_BIN" bash -c "$ROOT_RUNNER" sysop-root "$run_script" "$ETC_DIR" 2>&1 |
+  "$SUDO_BIN" -n bash -c "$ROOT_RUNNER" sysop-root "$run_script" "$ETC_DIR" "$approved_digest" \
+    < "$approval_dir/snapshot.tar" 8>&- 2>&1 |
     tee -a "$log_file"
-  root_status=${PIPESTATUS[1]}
+  root_status=${PIPESTATUS[0]}
   set -e
   { echo "-----"; echo "exit: $root_status   duration: $((SECONDS - start))s"; } | tee -a "$log_file"
 }
@@ -704,7 +764,15 @@ sudo_mode() {
     exit 0
   fi
 
-  { : </dev/tty; } 2>/dev/null || die "--sudo needs a terminal to ask for confirmation"
+  [ ! -t 0 ] || die "--sudo requires the Pi approval backchannel, not a terminal"
+  mkdir -p -m 700 -- "$STATE_DIR"
+  exec 8>"$STATE_DIR/sudo.lock"
+  flock -n 8 || die "another sysop privileged run is active"
+  approval_dir="$(mktemp -d)"
+  staged_files=()
+  trap 'unstage_session_files || true; rm -rf -- "$approval_dir"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
 
   session_id="$explicit_session"
   [ -n "$session_id" ] || { [ -s "$LAST_SESSION_FILE" ] && session_id="$(cat "$LAST_SESSION_FILE")"; } || true
@@ -737,12 +805,12 @@ sudo_mode() {
       [ -n "$(object_text ":./$undo_rel")" ] || die "$undo_rel is not in the scripts directory any more"
       review_notes+="note   : an earlier run of this undo failed; showing its current version, not the applied one"$'\n'
       choose_feedback_session ":./$undo_rel"
-      confirm_root_run ":./" "${shown[@]}" || die "cancelled" 1
+      confirm_root_run index "${shown[@]}"
       commit_staged_files "$undo_rel"
       run_commit="$(sgit rev-parse HEAD)"
     else
       choose_feedback_session "$run_commit:./$undo_rel"
-      confirm_root_run "$run_commit:./" "${shown[@]}" || die "cancelled" 1
+      confirm_root_run "$run_commit" "${shown[@]}"
     fi
     run_blob="$(sgit rev-parse "$run_commit:./$undo_rel")"
   else
@@ -765,7 +833,7 @@ sudo_mode() {
       review_notes+="also   : committed with it: $(printf '%s ' "${staged_files[@]}")"$'\n'
     fi
     choose_feedback_session ":./$script_rel"
-    confirm_root_run ":./" "${shown[@]}" || die "cancelled" 1
+    confirm_root_run index "${shown[@]}"
     commit_staged_files "$script_rel"
     run_commit="$(sgit rev-parse HEAD)"
     sgit cat-file -e "$run_commit:./$script_rel" || die "$script_rel is not in commit $run_commit"
@@ -787,7 +855,7 @@ sudo_mode() {
   fi
 
   if [ "$continue_session" = false ] || [ -z "$feedback_session" ]; then
-    [ -n "$feedback_session" ] || echo "sysop: no sysop session to continue; log: $log_file" >&2
+    echo "sysop: log: $log_file" >&2
     exit "$root_status"
   fi
 
@@ -827,13 +895,16 @@ Embed the literal PI_SESSION_ID from your bash tool environment as SESSION_ID
 in both scripts. Follow the project's backup, undo and etckeeper rules.
 Do not commit these files: sysop commits exactly what the human reviews.
 Never run sudo, doas, su, pkexec, sysop --sudo, or the root script yourself.
+In an interactive Pi session the sysop_approval tool is the reviewed exception;
+it asks the user before authorizing that exact run.
 Then give the user a risk assessment (what changes, what can go wrong, how
 likely and severe, what the undo restores and what not) and hand over exactly
 one root step, ending with:
 Needs root: sysop --sudo
 and one line saying what the root run does, then stop. sysop --sudo runs the
 newest script owned by the user, so write helpers first and the main script
-last. The human reviews and confirms execution on /dev/tty.
+last. A privileged run needs a signed one-run approval from interactive Pi.
+The human reviews and confirms it in that session.
 
 No one can answer interactive tools during this run. Never use ask_user or
 other dialog/confirmation tools, and never wait for an interactive timeout.

@@ -17,8 +17,8 @@ It gives every machine the same workflow:
   has an `.undo`, commits `/etc` with etckeeper, and is documented as a
   `type: Resolution` concept in the bundle that records each run.
 - **`sysop`**, a wrapper that runs the agent non-interactively, relays answers
-  (`--answer`), and runs a script as root only after you reviewed it on your
-  terminal (`--sudo`, `--sudo --undo`), with a ledger and logs.
+  (`--answer`), and runs a script as root only after approval in an interactive
+  Pi session (`--sudo`, `--sudo --undo`), with a ledger and logs.
 
 The package holds only what is the same on every machine. It contains no
 findings, no resolutions and no scripts: those come from the machine they
@@ -47,12 +47,11 @@ Before the last command, configure Pi and its credentials for your own account.
 Pi runs as the calling user, including root-result follow-ups; the wrapper never
 switches to a `sysop` account. No agent server or dedicated account is required.
 Pi must be on your `PATH`, or set `PI_BIN` to an accessible absolute path.
-Only reviewed root scripts use `sudo`, after terminal confirmation. For a clear
-root-change request, the agent prepares the script, undo and documentation first,
-then asks you to run `sysop --sudo`; it does not ask for preparation approval.
-The wrapper supplies this non-interactive workflow on every Pi invocation and
-disables the `ask_user` dialog tool. The root rules in `AGENTS.md` are agent
-instructions, not a Pi-enforced permission sandbox.
+For a clear root-change request, the agent prepares the script, undo and
+resolution first. It assesses the risk before asking for approval in interactive
+Pi; a non-interactive `sysop` agent hands the prepared step over instead.
+The non-interactive wrapper disables `ask_user`. The rules in `AGENTS.md` are
+agent instructions, not a permission sandbox.
 New agent state is private to your account.
 
 Details, requirements, system-wide and `.deb` installs, update and uninstall:
@@ -76,9 +75,44 @@ Details, requirements, system-wide and `.deb` installs, update and uninstall:
 
 Written and tested on Ubuntu 26.04 only. Nothing was run on Debian 11 to 13 or
 Ubuntu 20.04 to 24.04. Pi follows the root rules in `AGENTS.md`; the wrapper
-requires human confirmation on `/dev/tty` and runs the reviewed git snapshot.
-No service unit or agent-specific configuration template is shipped. See the
+requires one signed approval per privileged run and runs the reviewed Git snapshot.
+No service unit is shipped. See the
 install guide's migration section for retiring previously installed tooling.
+
+## Approve root scripts from pi-gui
+
+1. Install the updated sysop on each execution host, including the local host if
+   you run local scripts. Put the script, undo and resolution in that host's
+   machine project. The tool does not sync files.
+2. Load the trusted `share/sysop/pi/sysop-approval.ts` extension in **local** Pi
+   (for example, copy it into `~/.pi/agent/extensions/` and reload or restart
+   pi-gui). `make install` ships the file in `$PREFIX/share/sysop/pi/` but does
+   not enable it. Start pi-gui with `SYSOP_APPROVAL_KEY` set to the absolute
+   path of a dedicated SSH signing key, or its `.pub` file if the key can sign
+   via your local SSH agent. Prefer a key that requires operator presence or
+   confirmation; do not share the private key with target hosts.
+3. As an administrator, put the public key in `/etc/sysop/approvers` on each
+   target, including local targets. The root-owned OpenSSH allowed-signers file
+   has a line of the form `sysop-approver namespaces="sysop-approval-v1" ssh-ed25519 AAAA…`
+   (replace the key type and body with the real public key). Ensure neither
+   the file nor its directory is writable by the execution account.
+4. In the local session, ask Pi to use `sysop_approval` with the SSH alias or
+   `user@alias` (or `local`), the absolute canonical project path, the explicit
+   script name, and a risk assessment. For undo ask it to propose the last
+   recorded undo. Already trust the target's SSH host key; the tool won't
+   accept unknown keys. Read the full snapshot at the private local file path
+   shown in the confirmation dialog, then approve or cancel.
+
+Every apply and undo requires a new approval on a live channel. `--sudo --list`
+remains standalone. Results go back to the approving session; the execution
+host also keeps its usual ledger and log. No remote Pi is required. The review
+is limited to inspectable UTF-8 snapshot files and a 256 KiB approval request.
+
+**Sudo is separate:** the execution host runs `sudo -n`. If its policy requires
+an interactive password or TTY, the run fails; the tool never collects a sudo
+password. Do not grant blanket passwordless Bash access to make this work.
+The gate protects the trusted sysop workflow, not other sudo commands or against
+arbitrary same-account code with access to the approval key.
 
 ## Pi usage
 
