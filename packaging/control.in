@@ -3,12 +3,16 @@ Version: @VERSION@
 Section: admin
 Priority: optional
 Architecture: all
-Depends: bash, git, jq, make, coreutils, findutils, sed, gawk
-Recommends: sudo, etckeeper, less
+Depends: git, jq, make, sudo, python3 (>= 3.9), python3-yaml
+Recommends: etckeeper, less
 Maintainer: sysop maintainers <root@localhost>
 Description: system administration helper for an AI agent
  sysop-init creates a project with agent rules (AGENTS.md, INIT.md), an OKF
  documentation bundle and a repository of reviewed root scripts. sysop runs
- OpenCode in that project and runs the reviewed scripts as root after
- confirmation, with undo scripts and a ledger. Needs the okn and opencode
- command line tools, which are not packaged for Debian.
+ Pi as the calling user in that project and runs the reviewed scripts as
+ root after confirmation, with undo scripts and a ledger.
+ .
+ Install Pi separately and make pi available on the caller's PATH or set
+ PI_BIN. Configure model credentials for the calling account. Bundle reading
+ and checks also require okn on PATH and the OKF 0.3 validator from the
+ okf-generate skill; neither is included.

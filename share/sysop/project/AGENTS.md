@@ -9,33 +9,33 @@ Document and manage configs on localhost. Any agent invoked from this folder or 
 
 ## Context first
 
-Before anything else, run `bin/kb context`. It prints the cache files every agent must read, without frontmatter and "Verify" sections (`--full` prints everything):
+Before anything else, run `kb context`. It prints the cache files every agent must read, without frontmatter and "Verify" sections (`--full` prints everything):
 
 - `bundle/localhost.md`: machine facts (hardware, OS, interfaces, privilege model).
 - `bundle/users/<login>.md`: facts for the current user: home, shell, startup files, tools.
 - `bundle/agents/$AI_AGENT.md`, if `AI_AGENT` is set and the file exists: rules for the agent that started you. They extend this file and never replace it.
 
-Use them instead of probing the system. Never run `ls -la ~` or similar broad listings (a home directory can have hundreds of entries). They are caches: verify a line with its Verify command (`bin/kb read <path>`) before relying on it, and fix it when it is wrong. If `users/<login>.md` is missing, create it from `users/index.md` and an existing user file once you know the facts. Keep machine facts out of `AGENTS.md` and user facts out of `localhost.md`.
+Use them instead of probing the system. Never run `ls -la ~` or similar broad listings (a home directory can have hundreds of entries). They are caches: verify a line with its Verify command (`kb read <path>`) before relying on it, and fix it when it is wrong. If `users/<login>.md` is missing, create it from `users/index.md` and an existing user file once you know the facts. Keep machine facts out of `AGENTS.md` and user facts out of `localhost.md`.
 
 ## Documentation
 
 - Read existing docs before changing anything. Docs may be partial or stale: verify against the live system and update them.
-- For changes not made by sysop, list the documentation updates and ask before writing them when the user confirms a change.
-- Whenever sysop changes the machine, including an apply or undo, verify the result, update all corresponding bundle documentation and the log, then commit those documentation changes without asking. After a successful run, document the resulting state; after a failed run, record the run and document any actual state changes without claiming the intended change succeeded ([Agent sysop](bundle/agents/sysop.md), "After the root run").
-- Keep instructions concise and specific to local system administration. Place OKF documents (latest version `okn validate` supports) under `bundle/`. Validate with `make check` (OKF validation, `bin/kb` syntax and `bin/kb check`).
+- For changes not made by sysop, list the documentation updates and ask before writing them when the user confirms a change. This does not apply to preparing a root step: its script, undo and script concept are written without asking (see Root privileges).
+- After a root run, act on its output (see "After the root run"): update bundle facts the change affected and commit without asking, never claiming a change the output does not show.
+- Keep instructions concise and specific to local system administration. Place OKF 0.3 documents under `bundle/`. Run `make check` (the Python `okf-generate` skill validator, `kb` syntax and `kb check`).
 
 ### Token-efficient retrieval
 
-System docs live in `bundle/` (OKF 0.2), registered as `localhost`. Do not preload the whole bundle. Run `bin/kb` from the repo root.
+System docs live in `bundle/` (OKF 0.3), registered as `localhost`. Do not preload the whole bundle. Run `kb`: it is installed system-wide and works from any directory ([kb](bundle/documentation/kb.md)).
 
-1. Map: `bin/kb index`.
-2. Locate: `bin/kb find "<query>"` (or `rg -n "<exact-name>" bundle`).
-3. Read only the matching section or file: `bin/kb read <path>`.
-4. Scripts are not in the bundle. They live in the `scripts/` directory of this repository, outside `bundle/` (path in `users/<login>.md`), and are documented in `bundle/resolutions/` as concepts of `type: Resolution`. Search only those with `bin/kb resolutions "<query>"`. Open a script file only when running or changing it. Explanations for the human reader (the `sysop` wrapper, reference copies of other scripts) are `type: Documentation` in `bundle/documentation/`.
-5. Findings (something wrong, risky or worth a decision) are concepts of `type: Finding` in `bundle/findings/`. State (`open`, `accepted`, `resolved`) and severity (`high`, `medium`, `low`) are tags. List them with `bin/kb findings [tag ...]`, e.g. `bin/kb findings open high`. `find`, `explore`, `sources` and `text` hide resolved findings by default: add `--resolved` to include them or `--only-resolved` to show only them. To close one, change its state tag and write its Resolution section. `resolved` always links the resolution that fixed it (`/resolutions/<name>.md`), and that resolution's `# Runs` table links the finding back. `accepted` gives the reason. `bin/kb check` (part of `make check`) rejects a resolved finding without that link in both directions.
+1. **Orient:** Run `kb index`, then open only the relevant sub-indexes with `kb read <directory>/index.md`.
+2. **Locate:** Use `kb find "<query>"` for ranked, token-budgeted snippets. For a filtered concept inventory or a trust or freshness audit, use the `okf-consume` skill's `scan.py`, if available. Pass it the active bundle's directory, not a registry key. For example, from the project root when `bundle/` is active: `python3 "$HOME/.agents/skills/okf-consume/scripts/scan.py" bundle --type Finding --tag open`.
+3. **Verify:** Open only the relevant concepts with `kb read <path>`; snippets are for discovery, not verification. When answering from the bundle, follow `okf-consume` if available. Cite the supporting concepts and report their provenance, trust tier, lifecycle status and freshness.
+4. Scripts are not in the bundle. They live in the `scripts/` directory of this repository, outside `bundle/` (path in `users/<login>.md`), and are documented in `bundle/resolutions/` as concepts of `type: Resolution`. Search only those with `kb resolutions "<query>"`. Open a script file only when running or changing it. Explanations for the human reader (the `sysop` wrapper, reference copies of other scripts) are `type: Documentation` in `bundle/documentation/`.
+5. Findings (something wrong, risky or worth a decision) are concepts of `type: Finding` in `bundle/findings/`. State (`open`, `accepted`, `resolved`) and severity (`high`, `medium`, `low`) are tags. List them with `kb findings [tag ...]`, e.g. `kb findings open high`. `find`, `explore`, `sources` and `text` hide resolved findings by default: add `--resolved` to include them or `--only-resolved` to show only them. To close one, change its state tag and write its Resolution section. `resolved` always links the resolution that fixed it (`/resolutions/<name>.md`), and that resolution links the finding back. `accepted` gives the reason. `kb check` (part of `make check`) rejects a resolved finding without that link in both directions.
 6. Use `bundle/log.md` only for history questions.
 
-`bin/kb` renders Markdown by default. Use JSON only in scripts (`bin/kb json`), then pipe it back with `bin/kb text`.
+`kb` renders Markdown by default. Use JSON only in scripts (`kb json`), then pipe it back with `kb text`.
 
 ## etckeeper
 
@@ -45,14 +45,40 @@ The script that changes `/etc` commits it itself. No etckeeper command is ever l
 
 ## Root privileges
 
-`sudo` needs a password, and an agent never types it. Whether an agent can get a root command executed at all depends on how it was started, so the way to run the script is in `bundle/agents/$AI_AGENT.md`, section "Root steps" ([opencode](bundle/agents/opencode.md), [sysop](bundle/agents/sysop.md)). Without an agent file, or when the way it describes fails, ask the user to run `sudo bash <script>`. For anything requiring root:
+This section is the only place that defines sudo handling, for every harness: Pi started as `sysop`, as `pi` or in pi-gui. Agent files add nothing to it except the hand-over wording.
+
+`sudo` needs a password. An agent never runs `sudo`, `doas`, `su`, `pkexec` or `sysop --sudo` itself, interactive or not (these are agent rules, not a Pi-enforced permission sandbox). Root runs only when a human types `sysop --sudo` at a command prompt: sysop runs that user's newest script, shows the script, its undo and its script concept, asks for confirmation on `/dev/tty`, commits only what was confirmed, runs that commit as root, keeps the ledger (`$SYSOP_STATE_DIR/applied.tsv`), increments `runs:` in the script concept and feeds the output and exit status back into the session that wrote the script ([sysop](bundle/documentation/sysop.md)).
+
+The workflow for anything requiring root:
+
+1. **Prepare.** A user request for a root change authorizes the harness to prepare it on the user's behalf, without asking: the root script, its undo and its script concept, nothing else. Do not stop at "requires root" and do not ask whether to prepare. Ask only when a genuine ambiguity prevents safe preparation (under sysop in plain text with `Needs answer: sysop --answer "<your choice>"`, never through an interactive dialog).
+2. **Assess and hand over.** Give the risk assessment and ask the user to run `sysop --sudo` (details below), then stop.
+3. **Act on the result.** `sysop --sudo` feeds the output and exit status back into your session; act on it as described under "After the root run".
+
+Rules:
 
 - Before every machine change, check whether this environment can be rebooted: check for `systemctl` or `reboot` and the session's documented privilege path. Do not trigger a reboot just to test capability, or reboot without the user's approval.
-- Diagnose without root first (read-only commands, `apt-get -s` dry runs, `systemctl --user`, `journalctl --user`).
-- Put root steps in an idempotent script in `scripts/` (flat, next to the data files it reads from its own directory): `set -euo pipefail`, refuse to run if not root, run `etckeeper commit` first for changes already pending in `/etc` (so reverting the script's own commit is clean) and again at the end for its own changes (each guarded by `if etckeeper unclean`), document it as a `type: Resolution` concept in `bundle/resolutions/` and link that from the runbook. Every Resolution has a `# Runs` section: add a row for every run and undo (date, how, scripts commit, exit status, sysop ledger stamp, the finding it resolved), and say "Not run yet" before the first run. `bin/kb check` fails when a root script has no run row or when the sysop ledger holds a run the resolution doesn't list. Run it the way your agent file says.
-- Give every change script a companion `<script>.undo` that reverses it, and point the runbook's Rollback section at it.
+- Diagnose without root first (read-only commands, `apt-get -s` dry runs, `systemctl --user`, `journalctl --user`). Search for an existing script before writing one: `kb resolutions "<query>"`.
 - One-off root steps are scripts too. Do not hand over loose commands.
-- Verify the result with non-root commands afterwards.
+- Write the idempotent script directly into `scripts/` (flat, not into the bundle; sysop runs only regular files there; path in the user file). Do not commit it, its undo or its concept: sysop commits exactly what the user confirms. It has:
+  - mode 755 (`chmod 755`, also for the `.undo`) and a proper shebang as first line (`#!/usr/bin/env bash`), `set -euo pipefail`, and refuses to run unless root;
+  - a variable `SESSION_ID` near the top, set to the ID of the agent session that wrote the script (read `$PI_SESSION_ID` from your bash tool's environment and write its value literally, e.g. `SESSION_ID=12345678-abcd-4321-abcd-123456789abc`, because the root run does not have that environment), also in the `.undo`. `sysop --sudo` reads it to feed the result back into that agent session;
+  - its own `/etc` commits, so nothing is left to type: `etckeeper commit` first for changes already pending (so reverting the script's own commit is clean) and again at the end for its own changes, each guarded by `if etckeeper unclean; then etckeeper commit "<message>"; fi`. A script that changed `/etc` and terminates successfully always ends with that commit: no success path (early `exit 0`, "nothing to do" branch after a change) may skip it, so use a single exit path or an `EXIT` trap that commits when the status is 0; sysop warns at review time when a script that is not read-only never commits, and after the run when `/etc` was left dirty;
+  - self-containment: it may read sibling data files from its own directory (find them with `BASH_SOURCE`) and nothing else from the repository;
+  - no input (stdin is `/dev/null`) and output that says what it changes but never contains secrets, because the output returns to the agent and is logged.
+- Give every change script a companion `<script>.undo` (same rules) that reverses it, and say in your reply what it cannot undo (deleted data, purged configuration). A script that only reads declares `# sysop: read-only` in its first 15 lines instead of an undo. An undo needs no undo. Runbook Rollback sections point at `sysop --sudo --undo` and the script's document, never at loose commands.
+- Document each script in exactly one script concept, `bundle/resolutions/<script>.md` (`type: Resolution`; shape of an existing one: overview, run, undo, documented in; `sources` pointing at the script, its undo and its data files), with `runs: 0` in its frontmatter. It describes the script, not a result, so it does not depend on the exit status. Prepare nothing else (no index, runbook, finding or log edits) before the run. `sysop --sudo` refuses a script without its concept, commits the concept with the script, and increments `runs:` after every run; never edit that count yourself. `kb check` fails when a root concept has no run count.
+- Do the risk assessment in your reply before the hand-over, where the user sees it and can object: what the script changes, what can go wrong (lock-out, network or boot loss, data loss, services interrupted), how likely and how severe that is, what the undo restores and what it cannot. Do not put it only in a script comment, a subagent's output or the concept, and do not delegate the judgement to the root run.
+- Hand over by ending your reply with `Needs root: sysop --sudo` and one line saying what the root run does, then stop. Do not retry and do not look for another way to get root. Do not name the script: `sysop --sudo` runs the newest script owned by the calling user (by modification time; `.undo` counts for its script; helpers are not detected), so write helpers first and the main script last. Hand over exactly one root step per reply. For a rollback the line is `Needs root: sysop --sudo --undo`: sysop runs the undo of the script applied last, in the version that was applied (after a failed undo the current version, which you may have fixed), and walks further back when repeated.
+
+### After the root run
+
+The user confirmed the run at the prompt, so you do not ask again. `sysop --sudo` feeds a message into the session named by the script's `SESSION_ID`: the action (apply or undo), the exit status, the new run count and the output (the last 200 lines when longer, with the log path), including sysop's read-only record: `/etc` commit before and after with the `git revert` command that undoes it, uncommitted `/etc` files, and added or removed packages. It holds no judgement: act on it.
+
+- Verify the actual state without root and tell the user the result. Never claim a change the output does not show, and never paste secrets from the output.
+- Do not edit the script concept for the result: sysop already counted the run.
+- **Exit status 0:** update the bundle facts the change affected (runbook, findings with state tag and Resolution section, `bundle/log.md`), run `make check` and commit those changes at once (`git add -A`, `git commit`). If the check or the hook fails, fix the docs and commit again.
+- **Other exit status:** diagnose from the output without root and explain. When a corrected or follow-up root script is needed, prepare it like any root step (script, undo, concept), give the risk assessment and hand over `Needs root: sysop --sudo` again; otherwise suggest the next steps, recommendation first.
 
 ## This git repository
 

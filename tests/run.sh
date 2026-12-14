@@ -7,11 +7,17 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
+export OKF_VALIDATOR="${OKF_VALIDATOR:-$HOME/.agents/skills/okf-generate/scripts/validate.py}"
+if [[ ! -r "$OKF_VALIDATOR" ]]; then
+    echo "Missing OKF validator: $OKF_VALIDATOR (install the okf-generate skill or set OKF_VALIDATOR)" >&2
+    exit 1
+fi
 export HOME="$tmp/home"
+export PATH="$root/bin:$PATH"
 export XDG_CONFIG_HOME="$HOME/.config"
 export XDG_STATE_HOME="$HOME/.local/state"
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig"
-unset LOCALHOST_PROJECT SYSOP_SCRIPTS_DIR SYSOP_SCRIPTS_REPO
+unset LOCALHOST_PROJECT SYSOP_PATH SYSOP_SHARE OKF_BUNDLE SYSOP_STATE_DIR SYSOP_SCRIPTS_DIR SYSOP_SCRIPTS_REPO PI_BIN
 mkdir -p "$HOME"
 git config --global user.name "sysop test"
 git config --global user.email "test@localhost"
@@ -36,21 +42,41 @@ check "no findings or resolutions in the package" bash -c "
 
 echo "sysop-init"
 "$root/bin/sysop-init" "$project" >"$tmp/init.log" 2>&1 || { cat "$tmp/init.log"; fail "sysop-init exits 0"; }
-check "AGENTS.md, bin/kb, bundle, opencode.jsonc, scripts/README.md exist" test -f "$project/AGENTS.md" -a -x "$project/bin/kb" -a -f "$project/bundle/localhost.md" -a -f "$project/opencode.jsonc" -a -f "$project/scripts/README.md"
-check "install.md is in the bundle" test -f "$project/bundle/documentation/install.md"
+check "AGENTS.md, bundle, scripts/README.md exist, no bin/kb" test -f "$project/AGENTS.md" -a ! -e "$project/bin/kb" -a -f "$project/bundle/localhost.md" -a -f "$project/scripts/README.md"
+check "new projects contain no OpenCode assets" bash -c "test -z \"\$(find '$project' -iname '*opencode*' -print -quit)\""
+mkdir -p "$tmp/pi tools"
+cp /bin/true "$tmp/pi tools/pi"
+PI_BIN="$tmp/pi tools/pi" make -C "$root" doctor >"$tmp/doctor.log"
+check "doctor checks the configured Pi executable" grep -Fx "  ok       $tmp/pi tools/pi" "$tmp/doctor.log"
+PI_BIN="$tmp/missing-pi" "$root/bin/sysop-init" --no-register --no-git "$tmp/requirements" >"$tmp/requirements.log"
+check "sysop-init reports a missing configured Pi executable" grep -F "missing Pi executable: $tmp/missing-pi" "$tmp/requirements.log"
+check "install.md, kb.md and okn.md are in the bundle" test -f "$project/bundle/documentation/install.md" -a -f "$project/bundle/documentation/kb.md" -a -f "$project/bundle/documentation/okn.md"
 check "CLAUDE.md links to AGENTS.md" test "$(readlink "$project/CLAUDE.md")" = AGENTS.md
 check "initial commit exists" bash -c "git -C '$project' log --oneline | grep -q ."
 check "hooks path is set" test "$(git -C "$project" config core.hooksPath)" = .githooks
 check "no unreplaced @PLACEHOLDER@ in the project" bash -c "! grep -rI -E '@(SCRIPTS_DIR|SYSOP_BIN|VERSION|DATE|STAMP)@' '$project' --exclude-dir=.git"
-check "opencode.jsonc points at scripts/ of the project" grep -q "sudo bash $project/scripts/" "$project/opencode.jsonc"
+check "agent rules forbid unreviewed privilege escalation" bash -c "grep -q 'An agent never runs' '$project/AGENTS.md' && grep -q '/dev/tty' '$project/AGENTS.md'"
 check "project registered for sysop" test "$(head -n 1 "$XDG_CONFIG_HOME/sysop/project")" = "$project"
 
+check "new bundle declares OKF 0.3" grep -qx 'okf_version: "0.3"' "$project/bundle/index.md"
+check "make validate runs the OKF 0.3 validator" make -C "$project" validate
+check "kb validate accepts the new bundle by path" env OKF_BUNDLE="$project/bundle" kb validate
+cp -a "$project/bundle" "$tmp/invalid bundle"
+printf '%s\n' '## not-a-date' >> "$tmp/invalid bundle/log.md"
+check "make validate rejects invalid OKF" bash -c '
+    ! make -C "$1" validate BUNDLE="$2" >"$3" 2>&1 && grep -q "E005" "$3"
+' _ "$project" "$tmp/invalid bundle" "$tmp/invalid.log"
+check "kb validate rejects invalid OKF" bash -c '
+    ! OKF_BUNDLE="$1" kb validate >"$2" 2>&1 && grep -q "E005" "$2"
+' _ "$tmp/invalid bundle" "$tmp/invalid.log"
+
 if command -v okn >/dev/null; then
+    check "kb validate resolves the registered bundle" env OKF_BUNDLE=localhost kb validate
     check "make check passes in the new project" make -C "$project" check
-    check "bin/kb context prints the stub" bash -c "cd '$project' && bin/kb context 2>/dev/null | grep -q 'Not documented yet'"
-    check "bin/kb findings and resolutions work when empty" bash -c "cd '$project' && bin/kb findings open && bin/kb resolutions firewall"
+    check "kb context prints the stub" bash -c "cd '$project' && OKF_BUNDLE='$project/bundle' kb context 2>/dev/null | grep -q 'Not documented yet'"
+    check "kb findings and resolutions work when empty" bash -c "cd '$project' && export OKF_BUNDLE='$project/bundle' && kb findings open && kb resolutions firewall"
 else
-    echo "  skip  okn is not installed: make check and bin/kb tests"
+    echo "  skip  okn is not installed: make check and kb tests"
 fi
 
 echo "idempotence and update"
@@ -69,15 +95,27 @@ check "--version" bash -c "'$root/bin/sysop' --version | grep -q '^sysop '"
 printf '#!/usr/bin/env bash\n# sysop: read-only\necho hi\n' > "$project/scripts/demo-scan"
 printf '#!/usr/bin/env bash\necho change\n' > "$project/scripts/demo-fix"
 printf '#!/usr/bin/env bash\necho undo\n' > "$project/scripts/demo-fix.undo"
-list="$(OPENCODE_BIN=/bin/true LOCALHOST_PROJECT="$project" "$root/bin/sysop" --sudo --list 2>&1 || true)"
+list="$(PI_BIN=/bin/true SYSOP_PATH="$project" "$root/bin/sysop" --sudo --list 2>&1 || true)"
 check "--sudo --list shows undo and read-only status" bash -c "grep -q 'demo-fix  \[undo: demo-fix.undo' <<<'$list' && grep -q 'demo-scan  \[read-only' <<<'$list'"
 
+echo "Pi session integration"
+check "Pi wrapper sessions and failures" bash "$root/tests/pi-wrapper.sh"
+
 echo "install and uninstall"
+# Simulate an older installed payload: remove retired assets on upgrade.
+mkdir -p "$tmp/prefix/share/sysop/"{systemd,project,bundle/agents}
+touch "$tmp/prefix/share/sysop/systemd/sysop-opencode.service" \
+      "$tmp/prefix/share/sysop/project/opencode.jsonc.in" \
+      "$tmp/prefix/share/sysop/bundle/agents/opencode.md"
 make -C "$root" install PREFIX="$tmp/prefix" >/dev/null
+check "install puts kb in place" test -x "$tmp/prefix/bin/kb"
+check "install removes retired OpenCode payloads and empty service directory" bash -c '
+    test ! -e "$1/systemd" && test -z "$(find "$1" -iname "*opencode*" -print -quit)"
+' _ "$tmp/prefix/share/sysop"
 check "installed sysop-init finds its data" bash -c "'$tmp/prefix/bin/sysop-init' --update '$project' >/dev/null 2>&1"
 check "installed sysop reports its version" bash -c "'$tmp/prefix/bin/sysop' --version | grep -q '^sysop [0-9]'"
 make -C "$root" uninstall PREFIX="$tmp/prefix" >/dev/null
-check "uninstall removes everything" test ! -e "$tmp/prefix/bin/sysop" -a ! -e "$tmp/prefix/share/sysop"
+check "uninstall removes everything" test ! -e "$tmp/prefix/bin/sysop" -a ! -e "$tmp/prefix/bin/kb" -a ! -e "$tmp/prefix/share/sysop"
 
 if (( failures )); then echo "$failures check(s) failed"; exit 1; fi
 echo "all checks passed"

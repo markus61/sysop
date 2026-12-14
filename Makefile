@@ -6,7 +6,7 @@ VERSION := $(shell cat share/sysop/VERSION)
 BINDIR  := $(DESTDIR)$(PREFIX)/bin
 DATADIR := $(DESTDIR)$(PREFIX)/share/sysop
 DEBROOT := build/deb/sysop_$(VERSION)_all
-SHELLS  := bin/sysop bin/sysop-init share/sysop/project/bin/kb share/sysop/project/.githooks/pre-commit tests/run.sh
+SHELLS  := bin/sysop bin/sysop-init bin/kb share/sysop/project/.githooks/pre-commit tests/run.sh tests/pi-wrapper.sh
 
 .PHONY: help check test doctor install uninstall dist deb clean
 
@@ -15,7 +15,7 @@ help:
 		'make check      Syntax-check every shell script, then run make test' \
 		'make test       Smoke test: create a project in a temp HOME and verify it' \
 		'make doctor     Show which tools sysop needs are installed' \
-		'make install    Install to $$(PREFIX) (default ~/.local; DESTDIR honoured)' \
+		'make install    Install sysop, sysop-init, kb and the payload to $$(PREFIX) (default ~/.local; DESTDIR honoured)' \
 		'make uninstall  Remove what install put there' \
 		'make deb        Build dist/sysop_$(VERSION)_all.deb (needs dpkg-deb)' \
 		'make dist       Build dist/sysop-$(VERSION).tar.gz from the committed files' \
@@ -32,18 +32,28 @@ test:
 	@bash tests/run.sh
 
 doctor:
-	@for t in bash git make jq okn opencode sudo etckeeper less dpkg-deb; do \
-		if command -v $$t >/dev/null; then printf '  ok       %s\n' $$t; else printf '  missing  %s\n' $$t; fi; done
-	@echo "required: bash git make jq okn opencode. optional: sudo etckeeper less dpkg-deb"
+	@for t in bash git make jq kb okn "$${PI_BIN:-pi}" sudo flock python3 etckeeper less dpkg-deb; do \
+		if path=$$(command -v -- "$$t") && test -f "$$path" && test -x "$$path"; then printf '  ok       %s\n' "$$t"; \
+		else printf '  missing  %s\n' "$$t"; fi; done
+	@if python3 -c 'import sys, yaml; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then \
+		echo '  ok       Python 3.9+ with PyYAML'; else echo '  missing  Python 3.9+ with PyYAML'; fi
+	@validator="$${OKF_VALIDATOR:-$$HOME/.agents/skills/okf-generate/scripts/validate.py}"; \
+		if test -r "$$validator"; then printf '  ok       %s\n' "$$validator"; else printf '  missing  %s\n' "$$validator"; fi
+	@echo "Runtime: Pi (pi on PATH or PI_BIN) with caller credentials, jq and flock."
+	@echo "Project checks: git, make, kb, okn, Python 3.9+ with PyYAML, and the OKF validator."
+	@echo "Reviewed root runs: sudo. Optional: etckeeper and less. Package builds: dpkg-deb."
 
 install:
 	install -d $(BINDIR) $(DATADIR)
-	install -m 755 bin/sysop bin/sysop-init $(BINDIR)/
+	install -m 755 bin/sysop bin/sysop-init bin/kb $(BINDIR)/
 	cp -a share/sysop/. $(DATADIR)/
+	# Remove retired payload files on upgrades, never installed system services.
+	rm -f $(DATADIR)/systemd/sysop-opencode.service $(DATADIR)/project/opencode.jsonc.in $(DATADIR)/bundle/agents/opencode.md
+	@rmdir "$(DATADIR)/systemd" 2>/dev/null || true
 	@echo "installed to $(DESTDIR)$(PREFIX). Next: sysop-init ~/src/localhost"
 
 uninstall:
-	rm -f $(BINDIR)/sysop $(BINDIR)/sysop-init
+	rm -f $(BINDIR)/sysop $(BINDIR)/sysop-init $(BINDIR)/kb
 	rm -rf $(DATADIR)
 
 dist:
@@ -55,11 +65,13 @@ dist:
 deb:
 	rm -rf $(DEBROOT)
 	$(MAKE) --no-print-directory install DESTDIR=$(CURDIR)/$(DEBROOT) PREFIX=/usr
+	install -d -m 755 $(DEBROOT)/DEBIAN $(DEBROOT)/usr/share/doc/sysop
+	sed 's/@VERSION@/$(VERSION)/' packaging/control.in > $(DEBROOT)/DEBIAN/control
+	gzip -n -9c packaging/changelog > $(DEBROOT)/usr/share/doc/sysop/changelog.gz
+	cd $(DEBROOT) && find usr -type f -print0 | LC_ALL=C sort -z | xargs -0 md5sum > DEBIAN/md5sums
 	find $(DEBROOT) -type d -exec chmod 755 {} +
 	find $(DEBROOT) -type f ! -perm /111 -exec chmod 644 {} +
 	find $(DEBROOT) -type f -perm /111 -exec chmod 755 {} +
-	install -d -m 755 $(DEBROOT)/DEBIAN
-	sed 's/@VERSION@/$(VERSION)/' packaging/control.in > $(DEBROOT)/DEBIAN/control
 	mkdir -p dist
 	dpkg-deb --root-owner-group --build $(DEBROOT) dist/sysop_$(VERSION)_all.deb
 	@echo dist/sysop_$(VERSION)_all.deb

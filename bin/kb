@@ -35,16 +35,17 @@ Scripts only (JSON is the envelope, not the content):
                                 Default jq: .sources[].markdown
 
 Maintenance:
-  validate                      Validate the bundle.
-  check                         Check the links between findings, resolutions and runs:
-                                every resolved finding links its resolution and is listed in
-                                that resolution's "# Runs" table, every Resolution has a "# Runs"
-                                section (root scripts at least one run or "Not run yet"), and every
-                                run in the sysop ledger has its stamp in the resolution.
+  validate                      Validate the bundle with the OKF 0.3 skill validator.
+  check                         Check script concepts and finding links: every root-tagged
+                                Resolution has a run count (runs: N in its frontmatter, kept by
+                                sysop --sudo; older concepts: a "# Runs" table or "Not run yet"),
+                                and every resolved finding links its resolution, which links
+                                the finding back.
   help                          This text.
 
 Env:
-  OKF_BUNDLE   Registry key or path. Default: localhost
+  OKF_BUNDLE     Registry key or path. Default: localhost
+  OKF_VALIDATOR  Python validator path. Default: $HOME/.agents/skills/okf-generate/scripts/validate.py
   AI_AGENT     Calling agent, e.g. sysop. Selects agents/$AI_AGENT.md in `context`.
 
 Examples:
@@ -77,29 +78,34 @@ section() {
     awk -v heading="# $2" '$0 == heading { on = 1; next } /^# / { on = 0 } on' "$1"
 }
 
-# Frontmatter value of a one-line key.
+# Frontmatter value of a one-line key (only inside the frontmatter).
 frontmatter() {
-    sed -n "s/^$2: //p" "$1" | head -1
+    awk -v key="$2: " '
+        NR == 1 { if ($0 != "---") exit; next }
+        $0 == "---" { exit }
+        index($0, key) == 1 { print substr($0, length(key) + 1); exit }' "$1"
 }
 
-# Links between findings, resolutions and runs (see "check" in usage).
+# Script concepts and links between findings and resolutions (see "check").
 check_links() {
-    local root errors=0 file rel id name tags runs resolution_file resolution_link ledger stamp action ledger_name
+    local root errors=0 file rel id tags runs count resolution_file resolution_link
     root="$(bundle_root)"
     fail() { echo "kb check: $*" >&2; errors=$((errors + 1)); }
 
     for file in "$root"/resolutions/*.md; do
+        [[ -f "$file" ]] || continue
         [[ "$(basename "$file")" == index.md ]] && continue
         [[ "$(frontmatter "$file" type)" == Resolution ]] || continue
         rel="resolutions/$(basename "$file")"
-        runs="$(section "$file" Runs)"
-        if [[ -z "${runs//[[:space:]]/}" ]]; then
-            fail "$rel: no non-empty '# Runs' section"
+        tags="$(frontmatter "$file" tags)"
+        count="$(frontmatter "$file" runs)"
+        if [[ -n "$count" ]]; then
+            [[ "$count" =~ ^[0-9]+$ ]] || fail "$rel: runs: must be a non-negative integer, found '$count'"
             continue
         fi
-        tags="$(frontmatter "$file" tags)"
+        runs="$(section "$file" Runs)"
         if [[ "$tags" == *root* ]] && ! grep -qE '^\| *20[0-9]{2}-' <<<"$runs" && ! grep -qi 'not run yet' <<<"$runs"; then
-            fail "$rel: root script has no run row in '# Runs' (add one, or write 'Not run yet')"
+            fail "$rel: root script concept has no run count (add 'runs: 0' to its frontmatter)"
         fi
     done
 
@@ -116,30 +122,17 @@ check_links() {
             resolution_file="$root$resolution_link"
             if [[ ! -f "$resolution_file" ]]; then
                 fail "findings/$id.md: Resolution links $resolution_link, which does not exist"
-            elif ! section "$resolution_file" Runs | grep -qF "(/findings/$id.md)"; then
-                fail "${resolution_link#/}: '# Runs' does not link the finding it resolved (/findings/$id.md)"
+            elif ! grep -qF "(/findings/$id.md)" "$resolution_file"; then
+                fail "${resolution_link#/}: does not link the finding it resolved (/findings/$id.md)"
             fi
         done
     done
-
-    ledger="${SYSOP_LEDGER:-$HOME/.local/state/sysop/applied.tsv}"
-    if [[ -f "$ledger" ]]; then
-        while IFS=$'\t' read -r stamp action name ledger_name _; do
-            [[ "$action" == undo ]] && name="$ledger_name"
-            resolution_file="$root/resolutions/$name.md"
-            if [[ ! -f "$resolution_file" ]]; then
-                fail "ledger $stamp ($action $name): no concept resolutions/$name.md"
-            elif ! section "$resolution_file" Runs | grep -qF "$stamp"; then
-                fail "resolutions/$name.md: '# Runs' has no row for ledger entry $stamp ($action)"
-            fi
-        done <"$ledger"
-    fi
 
     if [[ $errors -gt 0 ]]; then
         echo "kb check: $errors problem(s)" >&2
         return 1
     fi
-    echo "kb check: findings, resolutions and runs are linked"
+    echo "kb check: script concepts and findings are linked"
 }
 
 need_arg() {
@@ -247,7 +240,7 @@ case "$cmd" in
         fi
         # AI_AGENT names the calling agent and selects agents/<AI_AGENT>.md. It
         # ends up in a path, so accept plain names only. A missing file is
-        # normal (OpenCode sets AI_AGENT=opencode on its own), so stay silent.
+        # normal when the calling agent has no bundle-specific rules, so stay silent.
         if [[ -n "${AI_AGENT:-}" ]]; then
             if [[ ! "$AI_AGENT" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
                 echo "kb: ignoring invalid AI_AGENT value: $AI_AGENT" >&2
@@ -318,7 +311,16 @@ case "$cmd" in
             | jq -r "${args[2]:-.sources[].markdown}"
         ;;
     validate)
-        exec okn validate "$BUNDLE"
+        validator="${OKF_VALIDATOR:-$HOME/.agents/skills/okf-generate/scripts/validate.py}"
+        if [[ ! -r "$validator" ]]; then
+            echo "kb: OKF validator not found or unreadable: $validator (set OKF_VALIDATOR to its path)" >&2
+            exit 1
+        fi
+        root="$BUNDLE"
+        if [[ ! -d "$root" ]]; then
+            root="$(bundle_root)"
+        fi
+        exec python3 -- "$validator" "$root"
         ;;
     check)
         check_links

@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Run an OpenCode prompt in the 'localhost' system administration project.
+# Run a Pi prompt in the 'localhost' system administration project.
 #
 # Usage:
-#   sysop "show me the failed systemd units and suggest fixes"
+#   sysop "create a motd that shows up each time I open a shell"
 #   sysop --answer "use the second option"
 #   sysop --new "start over in a fresh session"
 #   sysop --sudo            run the latest script of the current session as root
 #   sysop --sudo --undo     undo the script that was applied last
 #   sysop --model provider/model "some prompt"
 #
-# Pseudo-interactivity: `opencode run` is non-interactive, so when a run stops
+# Pseudo-interactivity: `pi --mode json` is non-interactive, so when a run stops
 # because it needs a decision, send the answer as a follow-up message with
 # sysop's own --answer flag. It targets the session sysop last used.
 #
@@ -23,20 +23,30 @@
 # files are recorded for that session ($STATE_DIR/sessions/<session id>), in the
 # order they were written, whatever tool wrote them.
 #
+# Pi runs as the calling user, including root-result follow-ups.
+# Only reviewed scripts run as root through --sudo; no account impersonation.
+# Agent: local Pi CLI (PI_BIN, default pi on PATH), in JSON one-shot mode.
+# Persisted conversations live in $STATE_DIR/pi-sessions. No server is needed.
+# Pi exposes PI_SESSION_ID to its bash tool; scripts embed that as SESSION_ID.
+#
 # `sysop --sudo` then
-#   1. picks the latest script of the session (scripts that another script of
-#      the session mentions are helpers and are skipped),
-#   2. stages the new or changed files of the session and shows script and undo
-#      script exactly as staged,
+#   1. picks the script: the one named on the command line, else the newest
+#      script owned by the calling user (newest file with a bash shebang, an
+#      .undo counting for its script) in the scripts directory,
+#   2. requires its script concept bundle/resolutions/<script>.md, stages the
+#      new or changed script, undo and concept, and shows them exactly as staged,
 #   3. asks for confirmation on your terminal (/dev/tty, so an agent's shell
 #      cannot answer). `y` commits what was shown (review and commit are one
 #      action) and `n` unstages it again,
 #   4. runs that commit (git archive) as root with sudo,
 #   5. logs script, output and exit status under $STATE_DIR/runs/ (outside the
-#      bundle, owned by you) and appends the run to the ledger
-#      ($STATE_DIR/applied.tsv),
-#   6. pipes the complete output (last 200 lines when longer) into the same
-#      user-mode session. The agent then verifies without root, updates the bundle and commits (success) or suggests next steps (failure).
+#      bundle, owned by you), appends the run to the ledger
+#      ($STATE_DIR/applied.tsv) and increments `runs:` in the script concept
+#      (whatever the exit status) and commits that,
+#   6. sends the complete output (last 200 lines when longer) and exit status
+#      with a local Pi invocation to the session named by SESSION_ID in the
+#      script (sysop's, pi's or pi-gui's session store). The agent then acts on
+#      the result.
 # `sysop --sudo --undo` runs the .undo of the script applied last, in the version
 # that was applied, and marks it undone only when the undo succeeded. Repeating
 # it walks back through earlier runs. Root never writes to the bundle.
@@ -45,39 +55,62 @@
 #
 # Every run exports AI_AGENT=sysop. bin/kb context then prints
 # bundle/agents/sysop.md, which holds the rules for agents started by sysop.
-# The name is AI_AGENT, not AGENT: OpenCode overwrites AGENT with "1" in every
-# shell command it runs, but keeps an AI_AGENT that is already set.
-#
-# OpenCode's own flags (including --continue/-c and --session/-s) are passed
-# through unchanged.
+# Pi's model and tool flags pass through. sysop owns output mode and session
+# storage; ephemeral sessions and interactive session selection are rejected.
 
 set -euo pipefail
 
-# The project is the directory sysop-init created (AGENTS.md, bin/kb, bundle/).
-# Order: $LOCALHOST_PROJECT, the first line of ~/.config/sysop/project (written
-# by sysop-init), then ~/src/localhost.
-project_from_config() {
-  local file="${XDG_CONFIG_HOME:-$HOME/.config}/sysop/project" line=""
-  [ -f "$file" ] && IFS= read -r line < "$file" || true
-  printf '%s' "${line:-$HOME/src/localhost}"
-}
+# SYSOP_PATH is the project directory: AGENTS.md, scripts/ and bundle/ live in it.
+# Environment SYSOP_PATH sets the default, --sysop-path DIR overrides it.
+# OKF_BUNDLE (bundle directory or okn registry key, as for bin/kb) defaults to
+# $SYSOP_PATH/bundle.
+SYSOP_PATH="${SYSOP_PATH:-/usr/local/share/sysop}"
 
-opencode_default() {
-  command -v opencode 2>/dev/null || printf '%s' "$HOME/.opencode/bin/opencode"
-}
+# Strip sysop's path flag from argv before other parsing.
+_sysop_args=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --sysop-path)
+      [ "$#" -ge 2 ] || { echo "sysop: --sysop-path needs a value" >&2; exit 64; }
+      SYSOP_PATH="$2"; shift 2 ;;
+    --sysop-path=*)
+      SYSOP_PATH="${1#*=}"; shift ;;
+    --)
+      _sysop_args+=("$@"); break ;;
+    *)
+      _sysop_args+=("$1"); shift ;;
+  esac
+done
+if [ "${#_sysop_args[@]}" -gt 0 ]; then
+  set -- "${_sysop_args[@]}"
+else
+  set --
+fi
 
-readonly OPENCODE_BIN="${OPENCODE_BIN:-$(opencode_default)}"
-readonly LOCALHOST_PROJECT="${LOCALHOST_PROJECT:-$(project_from_config)}"
+[ -n "$SYSOP_PATH" ] || { echo "sysop: --sysop-path must not be empty" >&2; exit 64; }
+# Normalize paths before cd; keep bundle registry keys and executable names
+# (looked up on the caller's PATH) unchanged.
+SYSOP_PATH="$(realpath -m -- "$SYSOP_PATH")"
+readonly SYSOP_PATH
+OKF_BUNDLE="${OKF_BUNDLE:-$SYSOP_PATH/bundle}"
+case "$OKF_BUNDLE" in */*) OKF_BUNDLE="$(realpath -m -- "$OKF_BUNDLE")" ;; esac
+readonly OKF_BUNDLE
+PI_BIN="${PI_BIN:-pi}"
+case "$PI_BIN" in */*) PI_BIN="$(realpath -m -- "$PI_BIN")" ;; esac
+readonly PI_BIN
 # The scripts live in scripts/ of the project repository. SYSOP_SCRIPTS_REPO is the
 # old name of SYSOP_SCRIPTS_DIR (still honoured).
-readonly SCRIPTS_DIR="${SYSOP_SCRIPTS_DIR:-${SYSOP_SCRIPTS_REPO:-$LOCALHOST_PROJECT/scripts}}"
+readonly SCRIPTS_DIR="$(realpath -m -- "${SYSOP_SCRIPTS_DIR:-${SYSOP_SCRIPTS_REPO:-$SYSOP_PATH/scripts}}")"
 readonly SUDO_BIN="${SUDO_BIN:-sudo}"
-readonly ETC_DIR="${SYSOP_ETC_DIR:-/etc}"
+readonly ETC_DIR="$(realpath -m -- "${SYSOP_ETC_DIR:-/etc}")"
 readonly AGENT_NAME="sysop"
-readonly STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/sysop"
+# SYSOP_STATE_DIR can override the ledger and session storage location;
+# default <XDG_STATE_HOME>/sysop.
+readonly STATE_DIR="$(realpath -m -- "${SYSOP_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/sysop}")"
 readonly LAST_SESSION_FILE="$STATE_DIR/last-session"
 readonly RUNS_DIR="$STATE_DIR/runs"
 readonly SESSIONS_DIR="$STATE_DIR/sessions"
+readonly PI_SESSIONS_DIR="$STATE_DIR/pi-sessions"
 readonly LEDGER_FILE="$STATE_DIR/applied.tsv"
 readonly FEEDBACK_MAX_LINES=200
 
@@ -125,15 +158,15 @@ exit "$run_status"
 
 usage() {
   cat <<'EOF'
-usage: sysop --version
-       sysop [--new] <prompt...>
-       sysop [--new] [opencode run flags] <prompt...>
-       sysop --answer "<answer>"
-       sysop --sudo [--no-continue] [--session ID] [<script>]
-       sysop --sudo --undo [--no-continue]
-       sysop --sudo --list
+usage: sysop [--sysop-path DIR] [--new] <prompt...>
+       sysop [--sysop-path DIR] [--new] [pi flags] <prompt...>
+       sysop [--sysop-path DIR] --answer "<answer>"
+       sysop [--sysop-path DIR] --sudo [--no-continue] [--session ID] [<script>]
+       sysop [--sysop-path DIR] --sudo --undo [--no-continue]
+       sysop [--sysop-path DIR] --sudo --list
+       sysop --help | --version
 
-Runs 'opencode run' in the localhost project. A prompt continues the session
+Runs Pi locally in non-interactive JSON mode. A prompt continues the session
 sysop used last; --new starts a fresh session instead (sysop's own flag).
 
 Pseudo-interactive follow-up: when a run stops because it needs a decision,
@@ -143,17 +176,35 @@ answer it in the session sysop just used:
 
 Root: when the agent ends with "Needs root: sysop --sudo", run
 
-    sysop --sudo            the latest script of the current session
+    sysop --sudo            your newest script in the scripts directory
     sysop --sudo --undo     the undo of the script applied last
 
-sysop shows the script (and its undo), asks you to confirm, commits what you
-confirmed (only files of the scripts directory) to the project repository, runs
-that commit as root, logs it in
-~/.local/state/sysop/runs/ and continues the session with the result.
+sysop shows the script, its undo and its script concept
+(bundle/resolutions/<script>.md), asks you to confirm, commits what you
+confirmed to the project repository, runs that commit as root, logs it in
+$SYSOP_STATE_DIR/runs/, increments runs: in the script concept and sends the
+output and exit status with a local Pi invocation to the session named by
+SESSION_ID in the script (also sessions started by pi or pi-gui).
+Without a script name your newest script (owned by you) runs.
 --no-continue skips that last step. --list shows the scripts in the scripts directory.
 
---answer, --new and --sudo are sysop's own flags. OpenCode's flags (--continue,
---session, --model, --agent, ...) are passed through unchanged.
+Pi always runs as the calling user, without switching accounts.
+Only reviewed root scripts use sudo, after terminal confirmation.
+Agent: pi on your PATH (override PI_BIN). No agent server is needed.
+Configure Pi credentials for your own account. The project, scripts and state
+paths must be accessible to you.
+Pi sessions are stored in $SYSOP_STATE_DIR/pi-sessions/.
+
+Project directory (AGENTS.md, scripts/, bundle/):
+  --sysop-path DIR   default: $SYSOP_PATH, else /usr/local/share/sysop
+Bundle: $OKF_BUNDLE (directory or okn registry key), default <project>/bundle.
+
+--answer, --new, --sudo and --sysop-path are sysop's own flags. Pi's
+flags (--continue, --session, --fork, --model, --provider, ...) pass through.
+--mode, --session-dir, --no-session, --resume and --export are not supported.
+Use -- before literal prompts/arguments that look like flags.
+Only one Pi run may use this state directory at a time. Root-result follow-ups
+also run Pi as the calling user. For all Pi model/tool options, see pi --help.
 EOF
 }
 
@@ -166,12 +217,50 @@ sgit() { git -C "$SCRIPTS_DIR" "$@"; }
 
 scripts_in_git() { [ -d "$SCRIPTS_DIR" ] && sgit rev-parse --is-inside-work-tree >/dev/null 2>&1; }
 
-read_newest_session() {
-  if ! command -v jq >/dev/null 2>&1; then
-    return 0
+# Pi session stores: sysop's own first, then Pi's default store that pi and
+# pi-gui use (one subdirectory per working directory).
+session_roots() {
+  printf '%s\n' "$PI_SESSIONS_DIR"
+  [ -z "${PI_CODING_AGENT_SESSION_DIR:-}" ] || printf '%s\n' "$PI_CODING_AGENT_SESSION_DIR"
+  printf '%s\n' "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/sessions"
+}
+
+# Pi names sessions <timestamp>_<id>.jsonl. Try those candidates first;
+# fall back to headers for older/custom names. Never follow session symlinks.
+session_file() {
+  local query=$1 file header sid root real_root parent allowed=false
+  local -a candidates=() roots=()
+  mapfile -t roots < <(session_roots)
+  if [[ "$query" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    for root in "${roots[@]}"; do
+      [ -d "$root" ] || continue
+      candidates+=("$root/$query.jsonl" "$root/"*"_$query.jsonl" "$root/"*/*"_$query.jsonl")
+    done
+    [ ! -d "$PI_SESSIONS_DIR" ] || candidates+=("$PI_SESSIONS_DIR/"*.jsonl)
+  else
+    [ ! -L "$query" ] || return 1
+    file="$(realpath -e -- "$query" 2>/dev/null)" || return 1
+    parent="$(dirname "$file")"
+    for root in "${roots[@]}"; do
+      real_root="$(realpath -e -- "$root" 2>/dev/null)" || continue
+      if [ "$parent" = "$real_root" ] || [ "$(dirname "$parent")" = "$real_root" ]; then
+        allowed=true
+      fi
+    done
+    [ "$allowed" = true ] || return 1
+    query="$file"
+    candidates=("$file")
   fi
-  "$OPENCODE_BIN" session list --format json -n 1 2>/dev/null |
-    jq -r '.[0].id // empty' 2>/dev/null || true
+  for file in "${candidates[@]}"; do
+    [ -f "$file" ] && [ ! -L "$file" ] || continue
+    IFS= read -r header < "$file" || continue
+    sid="$(jq -r 'select(.type == "session") | .id // empty' <<<"$header" 2>/dev/null)" || continue
+    if [ "$sid" = "$query" ] || { [ -n "$sid" ] && [ "$file" = "$query" ]; }; then
+      printf '%s\n' "$file"
+      return 0
+    fi
+  done
+  return 1
 }
 
 # --- scripts directory -------------------------------------------------------
@@ -216,31 +305,32 @@ is_bash_text() { awk 'NR == 1 && /^#!.*bash/ { found = 1 } END { exit !found }' 
 declares_read_only_text() { awk 'NR <= 15 && /^# sysop: read-only[ \t]*$/ { found = 1 } END { exit !found }' <<<"$1"; }
 calls_etckeeper_commit_text() { grep -q 'etckeeper commit' <<<"$1"; }
 
-# The latest script of a session. Files written later win. A script that
-# another script of the session mentions is a helper (for example the MOTD part
-# that a install script copies) and is skipped. .undo files stand for their
-# script; data files and anything without a bash shebang are ignored.
-latest_session_script() {
-  local file="$SESSIONS_DIR/$1" path base other
-  local -a scripts=()
-  [ -f "$file" ] || return 1
-  while IFS= read -r path; do
-    base="${path%.undo}"
+# The calling user's newest script in the scripts directory: the newest regular
+# file owned by the user (an .undo counts for its script, with the newer of the
+# two times) whose script has a bash shebang and is owned by the user too.
+# Data files and anything else are ignored.
+latest_script() {
+  local path base mtime uid
+  [ -d "$SCRIPTS_DIR" ] || return 1
+  uid="$(id -u)"
+  for path in "$SCRIPTS_DIR"/*; do
+    [ -f "$path" ] && [ ! -L "$path" ] || continue
+    base="$(basename "${path%.undo}")"
+    case "$base" in README*) continue ;; esac
     [ -f "$SCRIPTS_DIR/$base" ] && [ ! -L "$SCRIPTS_DIR/$base" ] || continue
+    [ "$(stat -c %u "$path")" = "$uid" ] && [ "$(stat -c %u "$SCRIPTS_DIR/$base")" = "$uid" ] || continue
     is_bash_text "$(head -n 1 "$SCRIPTS_DIR/$base")" || continue
-    case " ${scripts[*]:-} " in *" $base "*) continue ;; esac
-    scripts+=("$base")
-  done < <(tac "$file")
-  [ "${#scripts[@]}" -gt 0 ] || return 1
-  for base in "${scripts[@]}"; do
-    local mentioned=false
-    for other in "${scripts[@]}"; do
-      [ "$other" = "$base" ] && continue
-      if grep -qF -- "$base" "$SCRIPTS_DIR/$other"; then mentioned=true; break; fi
-    done
-    if [ "$mentioned" = false ]; then printf '%s\n' "$base"; return 0; fi
-  done
-  printf '%s\n' "${scripts[0]}"
+    mtime="$(stat -c %.9Y "$path")"
+    printf '%s\t%s\n' "$mtime" "$base"
+  done | LC_ALL=C sort -n -k1,1 | tail -n 1 | cut -f2 | grep .
+}
+
+# The agent session a script reports to: the SESSION_ID=<Pi ID> line near its
+# top. $1 is the script text. Prints nothing when there is none.
+session_id_of_text() {
+  head -n 40 <<<"$1" |
+    sed -nE "s/^SESSION_ID=[\"']?([A-Za-z0-9][A-Za-z0-9._-]*)[\"']?[[:space:]]*(#.*)?\$/\\1/p" |
+    head -n 1
 }
 
 list_root_scripts() {
@@ -304,16 +394,113 @@ earlier_apply() {
   ' "$LEDGER_FILE"
 }
 
+# --- Pi feedback -------------------------------------------------------------
+
+post_to_session() {
+  local file
+  file="$(session_file "$1")" || return 1
+  run_agent --session "$file" -- "$2" </dev/null
+}
+
+session_exists() {
+  session_file "$1" >/dev/null
+}
+
+# Picks the session the result goes to: SESSION_ID in the script that will run
+# ($1 is its git object name), else the fallback already in feedback_session.
+# Dies before the root run when that Pi session is not persisted locally.
+choose_feedback_session() {
+  local sid
+  sid="$(session_id_of_text "$(object_text "$1")")"
+  if [ -n "$sid" ]; then
+    feedback_session="$sid"
+    review_notes+="result : goes to session $sid (SESSION_ID of the script)"$'\n'
+  elif [ -n "$feedback_session" ]; then
+    review_notes+="result : the script has no SESSION_ID; it goes to the session sysop used last: $feedback_session"$'\n'
+  else
+    review_notes+="result : the script has no SESSION_ID and sysop has no session; the output is only logged"$'\n'
+  fi
+  [ "$continue_session" = true ] && [ -n "$feedback_session" ] || return 0
+  session_exists "$feedback_session" ||
+    die "Pi session $feedback_session does not exist in $PI_SESSIONS_DIR; nothing was run (use --no-continue to run without feedback)"
+}
+
+# --- script concept ----------------------------------------------------------
+# Every root script has one concept, bundle/resolutions/<script>.md, prepared by
+# the agent with the script. sysop counts the runs in its frontmatter (runs: N).
+
+bundle_dir() {
+  case "$OKF_BUNDLE" in
+    */*) printf '%s\n' "$OKF_BUNDLE" ;;
+    *) command -v okn >/dev/null 2>&1 && okn list --json "$OKF_BUNDLE" 2>/dev/null | jq -r '.root // empty' | grep . ;;
+  esac
+}
+
+# The run count of a concept on stdin: its runs: frontmatter value, else (older
+# concepts) the number of dated rows in its "# Runs" table.
+concept_runs() {
+  awk '
+    NR == 1 { if ($0 != "---") exit; fm = 1; next }
+    fm && $0 == "---" { fm = 0; next }
+    fm && /^runs:[ \t]*[0-9]+[ \t]*$/ { v = $0; sub(/^runs:[ \t]*/, "", v); sub(/[ \t]*$/, "", v); found = 1; exit }
+    !fm && /^# / { in_runs = ($0 == "# Runs"); next }
+    in_runs && /^\| *20[0-9][0-9]-/ { rows++ }
+    END { print (found ? v + 0 : rows + 0) }'
+}
+
+# Increments runs: in the concept $1 (adding the key when missing) and prints
+# the new count. Replaces the file atomically, keeping its mode.
+bump_concept_runs() {
+  local file=$1 count tmp
+  count=$(( $(concept_runs < "$file") + 1 ))
+  tmp="$(mktemp "$file.XXXXXX")" || return 1
+  awk -v n="$count" '
+    NR == 1 && $0 == "---" { fm = 1; print; next }
+    fm && /^runs:/ { if (!done) print "runs: " n; done = 1; next }
+    fm && $0 == "---" { if (!done) print "runs: " n; done = 1; fm = 0 }
+    { print }' "$file" > "$tmp" && chmod --reference="$file" "$tmp" && mv -f -- "$tmp" "$file" ||
+    { rm -f -- "$tmp"; return 1; }
+  printf '%s\n' "$count"
+}
+
+# Sets concept_file (and concept_rel, its path in the project repository when
+# it is tracked there) for the script $1. Dies when the concept is missing.
+find_concept() {
+  local bundle top real
+  concept_file=""; concept_rel=""
+  case "$1" in *.undo) return 0 ;; esac
+  bundle="$(bundle_dir)" || die "bundle not found: $OKF_BUNDLE (set OKF_BUNDLE)"
+  concept_file="$bundle/resolutions/$1.md"
+  [ -f "$concept_file" ] && [ ! -L "$concept_file" ] ||
+    die "no script concept $concept_file; the agent prepares it together with the script. Nothing was run"
+  top="$(sgit rev-parse --show-toplevel)"
+  real="$(realpath -- "$concept_file")"
+  case "$real" in "$top"/*) concept_rel="${real#"$top"/}" ;; esac
+}
+
+# Counts the run in the script concept and commits only that file, whatever
+# the exit status. Sets concept_count. A failure here never hides the result.
+record_concept_run() {
+  concept_count=""
+  [ -n "$concept_file" ] || return 0
+  concept_count="$(bump_concept_runs "$concept_file")" ||
+    { echo "sysop: WARNING: could not update runs: in $concept_file" >&2; concept_count=""; return 0; }
+  echo "sysop: $concept_file: runs: $concept_count" >&2
+  [ -n "$concept_rel" ] || return 0
+  git -C "$(sgit rev-parse --show-toplevel)" commit -q --no-verify --only \
+    -m "sysop: $script_rel run $concept_count (exit $root_status, $run_stamp)" -- "$concept_rel" ||
+    echo "sysop: WARNING: could not commit $concept_rel" >&2
+}
+
 # --- sudo mode ---------------------------------------------------------------
 
 # Resolves the script to apply into script_rel.
 resolve_apply_script() {
   local arg=${1:-} real
   if [ -z "$arg" ]; then
-    [ -n "$session_id" ] || die "no sysop session yet. Run a prompt first, or name a script: sysop --sudo <script>"
-    script_rel="$(latest_session_script "$session_id")" ||
-      die "session $session_id has not created a script. Name one, or see: sysop --sudo --list"
-    script_origin="latest script of session $session_id"
+    script_rel="$(latest_script)" ||
+      die "no script of yours ($(id -un)) found in $SCRIPTS_DIR. Name one, or see: sysop --sudo --list"
+    script_origin="your newest script in $SCRIPTS_DIR"
     return
   fi
   case "$arg" in
@@ -328,8 +515,9 @@ resolve_apply_script() {
   script_origin="named on the command line"
 }
 
-# Stages the dirty files that belong to this run: the script, its undo, and the
-# files the session changed. Sets staged_files. Nothing else is touched.
+# Stages the dirty files that belong to this run: the script, its undo, its
+# concept and the files the session changed. Sets staged_files. Nothing else
+# is touched.
 stage_session_files() {
   local candidate session_file="$SESSIONS_DIR/$session_id"
   local -a candidates=("$script_rel") dirty=()
@@ -341,6 +529,9 @@ stage_session_files() {
     [ -f "$SCRIPTS_DIR/$candidate" ] || continue
     [ -n "$(sgit status --porcelain -- "$candidate")" ] && dirty+=("$candidate")
   done < <(printf '%s\n' "${candidates[@]}" | awk '!seen[$0]++')
+  if [ -n "${concept_rel:-}" ] && [ -n "$(sgit status --porcelain -- "$concept_file")" ]; then
+    dirty+=("$concept_file")
+  fi
   staged_files=("${dirty[@]}")
   [ "${#staged_files[@]}" -gt 0 ] || return 0
   sgit diff --cached --quiet -- . ||
@@ -408,6 +599,11 @@ confirm_root_run() {
       echo "---------- $shown_path ----------"
       sgit show "$prefix$shown_path"
     done
+    if [ -n "${concept_file:-}" ]; then
+      echo
+      echo "---------- script concept: $concept_file ----------"
+      cat -- "$concept_file"
+    fi
     echo "======================================================"
   } | $pager >&2
   for shown_path in "$@"; do
@@ -462,13 +658,17 @@ run_root_script() {
   { echo "-----"; echo "exit: $root_status   duration: $((SECONDS - start))s"; } | tee -a "$log_file"
 }
 
-# The follow-up message for the user-mode agent: the script output and what to
-# do with it. sysop adds no judgement of its own.
+# The follow-up message for the user-mode agent: the script output, its exit
+# status and what sysop recorded. sysop adds no judgement of its own.
 feedback_message() {
   local lines
   lines="$(wc -l < "$log_file")"
-  printf '[sysop --sudo] The root run finished. Action: %s. Script: %s (%s). Exit status: %s.\n' \
-    "$run_action" "$run_script" "$script_kind" "$root_status"
+  printf '[sysop --sudo] The root run finished. Action: %s. Script: %s (%s). Exit status: %s. Ledger stamp: %s.\n' \
+    "$run_action" "$run_script" "$script_kind" "$root_status" "$run_stamp"
+  if [ -n "${concept_count:-}" ]; then
+    printf 'sysop counted this run in the script concept %s (runs: %s) and committed it. Do not change that count or add a run record.\n' \
+      "$concept_file" "$concept_count"
+  fi
   if [ "$lines" -le "$FEEDBACK_MAX_LINES" ]; then
     printf 'Output (complete; log also at %s):\n' "$log_file"
     cat "$log_file"
@@ -476,14 +676,11 @@ feedback_message() {
     printf 'Output (last %s of %s lines; complete log, readable by you: %s):\n' "$FEEDBACK_MAX_LINES" "$lines" "$log_file"
     tail -n "$FEEDBACK_MAX_LINES" "$log_file"
   fi
+  printf '\nYou are the normal (non-root) agent again. Act on this output and exit status: verify the actual machine state without root and tell the user the result. Never claim a change the output does not show. Do not copy secrets from the output.\n'
   if [ "$root_status" -eq 0 ]; then
-    if [ "$run_action" = "undo" ]; then
-      printf '\nThe undo of %s succeeded. You are the normal (non-root) agent again. Verify the rollback without root, correct the bundle accordingly and commit all changes at once. The user confirmed the run, so do not ask first. Do not copy secrets from the output into the docs.\n' "$script_rel"
-    else
-      printf '\nThe script succeeded. You are the normal (non-root) agent again. Verify the result without root, change the bundle accordingly (Resolution and Runs row, runbook, findings, log.md) and commit all changes at once. The user confirmed the run, so do not ask first. Do not copy secrets from the output into the docs.\n'
-    fi
+    printf 'The %s succeeded. Update bundle facts the change affected, as AGENTS.md requires.\n' "$run_action"
   else
-    printf '\nThe script FAILED. Do not change the scripts and do not hand over again. Diagnose from the output without root, record the failed run in the Resolution'"'"'s Runs table (bin/kb check needs a row for it), commit that, then suggest the next steps as a numbered list ending in a "Needs answer:" line.\n'
+    printf 'The %s FAILED. Diagnose from the output without root and explain it. If a corrected or follow-up root script is needed, prepare it like any root step (script, undo, script concept), give a risk assessment and hand over again with "Needs root: sysop --sudo"; otherwise suggest the next steps.\n' "$run_action"
   fi
 }
 
@@ -503,7 +700,7 @@ sudo_mode() {
   done
 
   scripts_in_git || die "scripts directory is not inside a git work tree: $SCRIPTS_DIR"
-  cd "$LOCALHOST_PROJECT"
+  cd "$SYSOP_PATH"
 
   if [ "$want_list" = true ]; then
     list_root_scripts
@@ -517,6 +714,7 @@ sudo_mode() {
 
   staged_files=()
   review_notes=""
+  concept_file=""; concept_rel=""; concept_count=""
   local feedback_session="$session_id" apply_stamp="" apply_exit="" apply_session="" flavor="" line
   local -a shown=()
 
@@ -541,16 +739,22 @@ sudo_mode() {
       stage_session_files
       [ -n "$(object_text ":./$undo_rel")" ] || die "$undo_rel is not in the scripts directory any more"
       review_notes+="note   : an earlier run of this undo failed; showing its current version, not the applied one"$'\n'
+      choose_feedback_session ":./$undo_rel"
       confirm_root_run ":./" "${shown[@]}" || die "cancelled" 1
       commit_staged_files "$undo_rel"
       run_commit="$(sgit rev-parse HEAD)"
     else
+      choose_feedback_session "$run_commit:./$undo_rel"
       confirm_root_run "$run_commit:./" "${shown[@]}" || die "cancelled" 1
     fi
     run_blob="$(sgit rev-parse "$run_commit:./$undo_rel")"
   else
     run_action="apply"
     resolve_apply_script "$script_arg"
+    local script_session
+    script_session="$(session_id_of_text "$(cat "$SCRIPTS_DIR/$script_rel")")"
+    [ -z "$script_session" ] || session_id="$script_session"
+    find_concept "$script_rel"
     stage_session_files
     classify_apply_script
     run_script="$script_rel"
@@ -563,6 +767,7 @@ sudo_mode() {
     if [ "${#staged_files[@]}" -gt 1 ]; then
       review_notes+="also   : committed with it: $(printf '%s ' "${staged_files[@]}")"$'\n'
     fi
+    choose_feedback_session ":./$script_rel"
     confirm_root_run ":./" "${shown[@]}" || die "cancelled" 1
     commit_staged_files "$script_rel"
     run_commit="$(sgit rev-parse HEAD)"
@@ -581,6 +786,7 @@ sudo_mode() {
       *) flavor=none ;;
     esac
     ledger_add "$run_stamp" apply "$script_rel" "$run_commit" "$run_blob" "$root_status" "${session_id:--}" "$flavor"
+    record_concept_run
   fi
 
   if [ "$continue_session" = false ] || [ -z "$feedback_session" ]; then
@@ -588,107 +794,231 @@ sudo_mode() {
     exit "$root_status"
   fi
 
-  echo "sysop: continuing session $feedback_session with the result..." >&2
-  run_agent "$feedback_session" --session "$feedback_session" "$(feedback_message)"
-  [ "$root_status" -eq 0 ] && exit "$agent_status"
+  echo "sysop: continuing Pi session $feedback_session with the result ..." >&2
+  if post_to_session "$feedback_session" "$(feedback_message)"; then
+    echo "sysop: Pi follow-up completed in session $feedback_session." >&2
+  else
+    echo "sysop: could not deliver the result to session $feedback_session; log: $log_file" >&2
+    [ "$root_status" -ne 0 ] || exit 1
+  fi
   exit "$root_status"
 }
 
 # --- agent runs --------------------------------------------------------------
 
-# Runs `opencode run`, remembers the session it used, and records the scripts
-# the run created or changed. $1 session id if known (else ""), then the
-# arguments of `opencode run`. Sets agent_status.
-run_agent() {
-  local known_session=$1 before_file previous_session newest_session used_session
-  shift
-  before_file="$(mktemp)"
-  scripts_snapshot > "$before_file"
-  previous_session="$(read_newest_session)"
+# Supply the hand-over contract on every invocation, including old projects
+# and resumed sessions whose context still describes an interactive agent.
+agent_policy() {
+  printf 'sysop project: %s\nRoot scripts directory: %s\n' "$SYSOP_PATH" "$SCRIPTS_DIR"
+  cat <<'EOF'
+You are running under sysop in non-interactive JSON mode. This invocation's
+workflow takes precedence over older project/session instructions about
+preparation approval, interactive questions or an agent server.
+Run Pi tools as the calling user; never impersonate a sysop Unix account.
 
-  set +e
-  "$OPENCODE_BIN" run "$@"
-  agent_status=$?
-  set -e
+When the user requests a change requiring root, the request authorizes you to
+PREPARE it on the user's behalf, not to execute it: diagnose without root,
+then write, without asking for separate permission:
+1. an idempotent root script in the root scripts directory above,
+2. its companion <script>.undo (or "# sysop: read-only" instead), and
+3. its script concept bundle/resolutions/<script>.md (type: Resolution,
+   frontmatter "runs: 0"), and no other documentation.
+The concept describes the script and does not depend on its exit status; sysop
+increments runs: itself. Do not stop at "requires root" or ask whether to
+prepare. Use executable Bash files with set -euo pipefail and a root guard.
+Embed the literal PI_SESSION_ID from your bash tool environment as SESSION_ID
+in both scripts. Follow the project's backup, undo and etckeeper rules.
+Do not commit these files: sysop commits exactly what the human reviews.
+Never run sudo, doas, su, pkexec, sysop --sudo, or the root script yourself.
+Then give the user a risk assessment (what changes, what can go wrong, how
+likely and severe, what the undo restores and what not) and hand over exactly
+one root step, ending with:
+Needs root: sysop --sudo
+and one line saying what the root run does, then stop. sysop --sudo runs the
+newest script owned by the user, so write helpers first and the main script
+last. The human reviews and confirms execution on /dev/tty.
 
-  # Remember the session this run used, so the next --answer/--sudo is
-  # unambiguous. On a failed run only record a session that was actually
-  # created or updated.
-  newest_session="$(read_newest_session)"
-  if [ -n "$newest_session" ] &&
-     { [ "$agent_status" -eq 0 ] || [ "$newest_session" != "$previous_session" ]; }; then
-    mkdir -p "$STATE_DIR"
-    printf '%s\n' "$newest_session" > "$LAST_SESSION_FILE"
-  fi
-
-  used_session="$known_session"
-  [ -n "$used_session" ] || { [ -s "$LAST_SESSION_FILE" ] && used_session="$(cat "$LAST_SESSION_FILE")"; } || true
-  record_session_scripts "$used_session" "$before_file"
-  rm -f "$before_file"
+No one can answer interactive tools during this run. Never use ask_user or
+other dialog/confirmation tools, and never wait for an interactive timeout.
+If a genuine ambiguity prevents safe preparation, finish independent work,
+ask in plain text and end with: Needs answer: sysop --answer "<your choice>"
+An unanswered interactive dialog is not a user rejection.
+sysop --sudo feeds the root output and exit status back into this session.
+Then act on it: verify without root, report, never claim an unrun change.
+EOF
 }
+
+invoke_pi() {
+  "$PI_BIN" --mode json --session-dir "$PI_SESSIONS_DIR" \
+    --append-system-prompt "$(agent_policy)" --exclude-tools ask_user "$@"
+}
+
+# A subshell keeps traps, file descriptors and errexit changes local. Serialize
+# snapshots so concurrent agents cannot claim each other's changed scripts.
+run_agent() (
+  set -euo pipefail
+  # Conversations and session state are private to the calling user.
+  umask 0077
+  mkdir -p "$PI_SESSIONS_DIR"
+  command -v flock >/dev/null || die "flock is required to serialize Pi runs"
+  exec 9>>"$STATE_DIR/agent.lock"
+  flock -n 9 || die "another sysop agent run is active; wait for it to finish"
+  tmp_dir="$(mktemp -d)"
+  trap 'rm -rf -- "$tmp_dir"; [ -z "${last_tmp:-}" ] || rm -f -- "$last_tmp"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  scripts_snapshot > "$tmp_dir/before"
+
+  # Discard tool payloads, thinking and deltas immediately. Only small status
+  # records and completed assistant text reach the temporary spool, not a
+  # second copy of Pi's full session. Display text as each turn completes.
+  set +e
+  invoke_pi "$@" 9>&- |
+    jq --unbuffered -c '
+      if .type == "session" then {type, id}
+      elif .type == "message_end" and .message.role == "assistant" then
+        {type: "assistant", reason: .message.stopReason, error: .message.errorMessage,
+         text: [.message.content[]? | select(.type == "text") | .text]}
+      elif .type == "agent_settled" then {type, aborted: (.aborted // false)}
+      else empty end' |
+    tee "$tmp_dir/events" |
+    jq --unbuffered -r 'select(.type == "assistant") | .text[]'
+  statuses=("${PIPESTATUS[@]}")
+  set -e
+  status=${statuses[0]}
+  for pipe_status in "${statuses[@]:1}"; do
+    [ "$pipe_status" -eq 0 ] || { [ "$status" -ne 0 ] || status=1; }
+  done
+
+  # reduce inputs is bounded-memory, unlike slurping the entire event stream.
+  # Use the LAST response, allowing Pi's automatic retries to recover errors.
+  summary="$(jq -nr '
+    reduce inputs as $e ({id:"-", reason:"-", error:"", messages:0, settled:false, aborted:false};
+      if $e.type == "session" then .id = ($e.id // "-")
+      elif $e.type == "assistant" then
+        .reason = ($e.reason // "-") | .error = ($e.error // "") | .messages += 1 | .settled = false
+      elif $e.type == "agent_settled" then .settled = true | .aborted = $e.aborted
+      else . end) |
+    [.id, .reason, .settled, .aborted, .messages,
+     (if .error == "" then "-" else .error | @base64 end)] | @tsv' "$tmp_dir/events")"
+  IFS=$'\t' read -r used_session final_reason settled aborted messages encoded_error <<<"$summary"
+  if [ "$settled" != true ] || [ "$messages" -eq 0 ] || [ "$aborted" = true ]; then
+    echo "sysop: Pi did not complete an assistant run (missing completion or aborted)" >&2
+    [ "$status" -ne 0 ] || status=1
+  fi
+  case "$final_reason" in
+    error|aborted|length)
+      echo "sysop: Pi response ended with $final_reason" >&2
+      [ "$encoded_error" = - ] || { printf '%s' "$encoded_error" | base64 -d >&2; echo >&2; }
+      [ "$status" -ne 0 ] || status=1 ;;
+  esac
+  if [[ "$used_session" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && session_exists "$used_session"; then
+    # Atomic rename prevents --answer and --sudo from reading a partial ID.
+    last_tmp="$(mktemp "$STATE_DIR/.last-session.XXXXXX")"
+    printf '%s\n' "$used_session" > "$last_tmp"
+    chmod 600 "$last_tmp"
+    mv -f -- "$last_tmp" "$LAST_SESSION_FILE"
+    record_session_scripts "$used_session" "$tmp_dir/before"
+  else
+    echo "sysop: Pi did not persist a session; cannot track this run" >&2
+    [ "$status" -ne 0 ] || status=1
+  fi
+  exit "$status"
+)
 
 # --- main --------------------------------------------------------------------
 
-if [ "${1:-}" = "--version" ]; then
-  here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
-  printf 'sysop %s\n' "$(cat "$here/../share/sysop/VERSION" 2>/dev/null || echo unknown)"
-  exit 0
+# Metadata commands do not need Pi, sudo, or a project.
+case "${1:-}" in
+  --help|-h) usage; exit 0 ;;
+  --version|-v)
+    here="$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")"
+    share="${SYSOP_SHARE:-$here/../share/sysop}"
+    version=unknown
+    [ ! -r "$share/VERSION" ] || IFS= read -r version < "$share/VERSION" || true
+    printf 'sysop %s\n' "$version"
+    exit 0 ;;
+esac
+[ "$#" -gt 0 ] || { usage >&2; exit 64; }
+
+# Parse wrapper flags once, respecting -- and values of Pi's own options.
+# In particular, a model/name/prompt value equal to --sudo is NOT a root flag.
+has_sudo=false
+has_explicit_session=false
+wants_answer=false
+wants_new=false
+has_continue=false
+run_args=()
+while [ "$#" -gt 0 ]; do
+  arg=$1; shift
+  case "$arg" in
+    --) run_args+=(-- "$@"); break ;;
+    --sudo) has_sudo=true; run_args+=("$arg") ;;
+    --answer) wants_answer=true ;;
+    --new) wants_new=true ;;
+    --continue|-c) has_continue=true; run_args+=("$arg") ;;
+    --session=*|--session-id=*|--fork=*)
+      [ -n "${arg#*=}" ] || die "${arg%%=*} needs a value" 64
+      case "$arg" in --fork=*) has_continue=true ;; *) has_explicit_session=true ;; esac
+      run_args+=("${arg%%=*}" "${arg#*=}") ;;
+    --no-session|--session-dir|--session-dir=*|--mode|--mode=*|--resume|-r|--export|--export=*)
+      die "$arg is not supported: sysop requires a persistent, non-interactive Pi session" 64 ;;
+    --exclude-tools|-xt)
+      [ "$#" -gt 0 ] && [ -n "$1" ] || die "$arg needs a value" 64
+      run_args+=(--exclude-tools "ask_user,$1"); shift ;;
+    --exclude-tools=*)
+      [ -n "${arg#*=}" ] || die "--exclude-tools needs a value" 64
+      run_args+=(--exclude-tools "ask_user,${arg#*=}") ;;
+    --session|--session-id|--fork|--model|--provider|--api-key|--system-prompt|--append-system-prompt|\
+    --tools|-t|--thinking|--models|--extension|-e|--skill|--prompt-template|\
+    --theme|--use-theme|--name|-n|--agent-dir|--tui-mode)
+      [ "$#" -gt 0 ] && [ -n "$1" ] || die "$arg needs a value" 64
+      case "$arg" in
+        --session|--session-id) has_explicit_session=true ;;
+        --fork) has_continue=true ;;
+      esac
+      run_args+=("$arg" "$1"); shift ;;
+    *) run_args+=("$arg") ;;
+  esac
+done
+# Use normalized argv for sudo mode and --answer's terminal usage check.
+set -- "${run_args[@]}"
+[ "$wants_new" = false ] || set -- --new "$@"
+[ "$wants_answer" = false ] || set -- --answer "$@"
+
+command -v jq >/dev/null 2>&1 || die "jq is required to read Pi session events"
+
+if [ ! -d "$SYSOP_PATH" ]; then
+  die "sysop directory not found: $SYSOP_PATH (set --sysop-path or SYSOP_PATH)"
 fi
 
-if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
-  usage
-  echo
-  exec "$OPENCODE_BIN" run --help
+if [ ! -f "$SYSOP_PATH/AGENTS.md" ]; then
+  die "instructions file not found: $SYSOP_PATH/AGENTS.md (set --sysop-path or SYSOP_PATH)"
 fi
 
-if [ ! -x "$OPENCODE_BIN" ]; then
-  die "opencode executable not found: $OPENCODE_BIN"
-fi
-
-if [ ! -d "$LOCALHOST_PROJECT" ]; then
-  die "project directory not found: $LOCALHOST_PROJECT (create it with sysop-init <dir>, or set LOCALHOST_PROJECT)"
-fi
-
-if [ "$#" -eq 0 ]; then
-  usage >&2
-  exit 64
-fi
+case "$OKF_BUNDLE" in
+  */*) [ -d "$OKF_BUNDLE" ] || die "bundle directory not found: $OKF_BUNDLE (set OKF_BUNDLE)" ;;
+esac
 
 if [ "$(id -u)" -eq 0 ]; then
   die "run as your normal user; --sudo asks sudo itself"
 fi
 
 export AI_AGENT="$AGENT_NAME"
+export OKF_BUNDLE SYSOP_PATH
+export SYSOP_STATE_DIR="$STATE_DIR" SYSOP_SCRIPTS_DIR="$SCRIPTS_DIR"
 
-for arg in "$@"; do
-  [ "$arg" = "--sudo" ] && sudo_mode "$@"
-done
-
-has_explicit_session=false
-explicit_session_id=""
-wants_answer=false
-wants_new=false
-has_continue=false
-previous_arg=""
-for arg in "$@"; do
-  case "$arg" in
-    --session=*|-s=*) has_explicit_session=true; explicit_session_id="${arg#*=}" ;;
-    --session|-s) has_explicit_session=true ;;
-    --answer) wants_answer=true ;;
-    --new) wants_new=true ;;
-    --continue|-c|--fork) has_continue=true ;;
-    *) if [ "$previous_arg" = "--session" ] || [ "$previous_arg" = "-s" ]; then explicit_session_id="$arg"; fi ;;
-  esac
-  previous_arg="$arg"
-done
+[ "$has_sudo" = false ] || sudo_mode "$@"
+if ! command -v "$PI_BIN" >/dev/null 2>&1; then
+  die "pi executable not found: $PI_BIN (install Pi or set PI_BIN)"
+fi
 
 if [ "$wants_answer" = true ] && [ "$has_explicit_session" = false ] &&
-   [ ! -s "$LAST_SESSION_FILE" ]; then
+   [ "$has_continue" = false ] && [ ! -s "$LAST_SESSION_FILE" ]; then
   die "--answer needs a previous sysop session; run a prompt first"
 fi
 
-# --answer without the answer text reads it from stdin when piped; with a
-# terminal it would just fail inside opencode, so explain the expected usage.
+# --answer without text can read piped stdin; explain usage on a terminal.
 if [ "$#" -eq 1 ] && [ "$1" = "--answer" ] && [ -t 0 ]; then
   die '--answer needs the answer text, e.g. sysop --answer "your answer"' 64
 fi
@@ -696,22 +1026,18 @@ fi
 [ "$wants_new" = false ] || [ "$wants_answer" = false ] ||
   die "--new starts a fresh session, --answer continues one: use only one of them" 64
 
-# Strip --answer and --new (OpenCode does not know --new) and, unless the caller named a session, resolve it to the
-# session sysop last used. Everything else is passed through verbatim.
-run_args=()
-# By default a prompt continues the session sysop last used; --new starts a
-# fresh one, and naming a session or using --continue/--fork also wins.
+[ "$wants_new" = false ] || { [ "$has_explicit_session" = false ] && [ "$has_continue" = false ]; } ||
+  die "--new cannot be combined with session selection or continuation" 64
+
+# Resolve the remembered ID directly to a file: no Pi session search/selector
+# and no accidental continuation of a stale session from another agent.
 if [ "$has_explicit_session" = false ] && [ "$has_continue" = false ] &&
    { [ "$wants_answer" = true ] || { [ "$wants_new" = false ] && [ -s "$LAST_SESSION_FILE" ]; }; }; then
-  explicit_session_id="$(cat "$LAST_SESSION_FILE")"
-  run_args+=(--session "$explicit_session_id")
+  IFS= read -r previous_session < "$LAST_SESSION_FILE"
+  file="$(session_file "$previous_session")" ||
+    die "previous Pi session is missing; start with sysop --new"
+  run_args=(--session "$file" "${run_args[@]}")
 fi
-for arg in "$@"; do
-  [ "$arg" = "--answer" ] && continue
-  [ "$arg" = "--new" ] && continue
-  run_args+=("$arg")
-done
 
-cd "$LOCALHOST_PROJECT"
-run_agent "$explicit_session_id" "${run_args[@]}"
-exit "$agent_status"
+cd "$SYSOP_PATH"
+run_agent "${run_args[@]}"

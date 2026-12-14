@@ -1,0 +1,9 @@
+sysop (0.2.0) unstable; urgency=medium
+
+  * Run Pi locally as the calling user and retire the OpenCode service and
+    project templates.
+  * Install kb alongside sysop and sysop-init rather than in each project.
+  * Ship an OKF 0.3 project template and use the okf-generate Python validator.
+  * Document external prerequisites and add payload checksums to the package.
+
+ -- sysop maintainers <root@localhost>  Mon, 14 Dec 2026 16:48:38 +0000

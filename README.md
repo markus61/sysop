@@ -1,15 +1,16 @@
 # sysop
 
 A helper package for administering a Debian-based machine with an AI agent
-([OpenCode](https://opencode.ai)). It targets any Debian derivative (Debian,
+([Pi](https://pi.dev)). It targets any Debian derivative (Debian,
 Ubuntu, Mint, Raspberry Pi OS, ...) that has `bash`, `git`, `jq`, `make` and
-`dpkg`.
+`dpkg`. Pi, `okn` and the OKF validator are installed separately; the `.deb`
+declares the APT dependencies, including Python and PyYAML.
 
 It gives every machine the same workflow:
 
 - **A project per machine** (`~/src/localhost` by default), one git repository
   with `AGENTS.md` (rules every agent follows), `INIT.md` (how an agent scans
-  the machine read-only and writes its documentation), `bin/kb` and an
+  the machine read-only and writes its documentation), `kb` (installed system-wide) and an
   [OKF](https://openknowledge.sh) bundle that caches the machine facts, so
   agents read one small file instead of probing the system.
 - **`scripts/`** in that project for reviewed root scripts. Every change script
@@ -25,11 +26,29 @@ belong to, and an agent writes them in that machine's project.
 
 ## Quick start
 
-    make doctor                      # which tools are missing (okn, opencode, ...)
-    make install                     # sysop and sysop-init into ~/.local
+    make doctor                      # which tools are missing (okn, pi, ...)
+    make install                     # sysop, sysop-init and kb into ~/.local
     sysop-init                       # project in ~/src/localhost
     cd ~/src/localhost && make check
     sysop "Follow INIT.md and document this machine"
+
+Before initializing a project, install Python 3.9+ with PyYAML and the
+`okf-generate` skill. Bundle validation runs
+`python3 "$HOME/.agents/skills/okf-generate/scripts/validate.py" <bundle-root>`.
+Set `OKF_VALIDATOR` if the script lives elsewhere. `okn` is still used for
+reading and search.
+
+Before the last command, configure Pi and its credentials for your own account.
+Pi runs as the calling user, including root-result follow-ups; the wrapper never
+switches to a `sysop` account. No agent server or dedicated account is required.
+Pi must be on your `PATH`, or set `PI_BIN` to an accessible absolute path.
+Only reviewed root scripts use `sudo`, after terminal confirmation. For a clear
+root-change request, the agent prepares the script, undo and documentation first,
+then asks you to run `sysop --sudo`; it does not ask for preparation approval.
+The wrapper supplies this non-interactive workflow on every Pi invocation and
+disables the `ask_user` dialog tool. The root rules in `AGENTS.md` are agent
+instructions, not a Pi-enforced permission sandbox.
+New agent state is private to your account.
 
 Details, requirements, system-wide and `.deb` installs, update and uninstall:
 [`share/sysop/bundle/documentation/install.md`](share/sysop/bundle/documentation/install.md)
@@ -39,21 +58,46 @@ Details, requirements, system-wide and `.deb` installs, update and uninstall:
 
 | Path | Content |
 |------|---------|
-| `bin/sysop` | The wrapper. Settings by environment: `LOCALHOST_PROJECT`, `SYSOP_SCRIPTS_DIR`, `OPENCODE_BIN`, `SUDO_BIN`, `SYSOP_ETC_DIR`. |
+| `bin/sysop` | The wrapper. Settings by environment: `SYSOP_PATH` (or `--sysop-path`), `OKF_BUNDLE`, `SYSOP_STATE_DIR`, `SYSOP_SCRIPTS_DIR`, `PI_BIN`, `SUDO_BIN`, `SYSOP_ETC_DIR`. |
 | `bin/sysop-init` | Creates and updates a project (`--update`, `--no-register`, `--no-git`). |
-| `share/sysop/project/` | `AGENTS.md`, `INIT.md`, `Makefile`, `bin/kb`, `opencode.jsonc.in`, the pre-commit hook, `scripts/README.md`. |
-| `share/sysop/bundle/` | Skeleton bundle: router, stub `localhost.md`, agent rules (`opencode`, `sysop`), empty indexes for users, findings and resolutions, and the documentation pages (`install`, `sysop`). |
+| `bin/kb` | The bundle reader and checker, installed system-wide next to `sysop`. |
+| `share/sysop/project/` | `AGENTS.md`, `INIT.md`, `Makefile`, the pre-commit hook, `scripts/README.md`. |
+| `share/sysop/bundle/` | Skeleton bundle: router, stub `localhost.md`, agent rules (`sysop`), empty indexes for users, findings and resolutions, and the documentation pages (`install`, `kb`, `okn`, `sysop`). |
 | `share/sysop/VERSION` | Package version. |
-| `tests/run.sh` | Smoke test (`make test`) in a temporary `HOME`. |
+| `tests/run.sh`, `tests/pi-wrapper.sh` | Smoke and Pi integration tests (`make test`) using temporary state and mock agents and checks that agent runs never switch accounts. |
 | `packaging/control.in` | Debian control file for `make deb`. |
 
 ## Portability
 
 Written and tested on Ubuntu 26.04 only. Nothing was run on Debian 11 to 13 or
-Ubuntu 20.04 to 24.04. `opencode.jsonc` loads the `opencode-polkit` plugin, so
-an interactive agent can ask for root through a desktop password dialog. Remove
-it on machines without a graphical session: `sysop --sudo` works wherever there
-is a terminal.
+Ubuntu 20.04 to 24.04. Pi follows the root rules in `AGENTS.md`; the wrapper
+requires human confirmation on `/dev/tty` and runs the reviewed git snapshot.
+No service unit or agent-specific configuration template is shipped. See the
+install guide's migration section for retiring previously installed tooling.
+
+## Pi usage
+
+```sh
+sysop --new "Start a fresh investigation"
+sysop "Continue the last investigation"
+sysop --answer "Use the second option"
+sysop --model provider/model --thinking high "Investigate boot performance"
+sysop --session-id boot-investigation "Use a named Pi session"
+sysop --fork boot-investigation "Explore an alternative"
+sysop -- "A literal prompt containing --sudo or --new"
+```
+
+Pi runs in one-shot JSON mode. Completed assistant text appears per turn;
+large tool payloads, thinking and deltas are discarded by the wrapper rather
+than copied into a second full transcript. Pi keeps the actual session in
+`$SYSOP_STATE_DIR/pi-sessions/`. The wrapper checks `agent_settled` and the final
+response, so aborted, truncated, malformed and incomplete runs fail, while
+successful automatic retries remain successful.
+
+One agent run per state directory is allowed, protecting script attribution.
+Session pointers are updated atomically. `--new` cannot be combined with
+session selection; `--mode`, `--session-dir`, `--no-session`, `--resume` and
+`--export` are rejected. `--help`, `--version` and `--sudo --list` do not need Pi.
 
 ## Development
 
