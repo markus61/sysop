@@ -1,5 +1,8 @@
 # Directory Update Log
 
+## 2026-12-14
+* **Package 0.2.2 updates**: Expanded the [install guide](documentation/install.md) with exact-version Debian installation, optional checksum verification, source-install alternatives, and per-project refresh, review and validation steps.
+
 ## @DATE@
 * **Deprecations**: Every bundle retains [Documentation / Deprecations](documentation/deprecations/). OpenCode and `okn` are deprecated; all sysop uses of `okn` have been removed.
 * **Package 0.2.0**: The [install guide](documentation/install.md) lists which prerequisites APT provides and how to verify the external Pi executable and OKF tooling. The package ships no sysop systemd units.

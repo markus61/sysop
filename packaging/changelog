@@ -1,3 +1,19 @@
+sysop (0.2.2) unstable; urgency=medium
+
+  * Document exact-version package upgrades, checksum verification and
+    source-install alternatives.
+  * Explain per-project refresh, local-change review, validation and migration.
+
+ -- sysop maintainers <root@localhost>  Mon, 14 Dec 2026 21:15:01 +0100
+
+sysop (0.2.1) unstable; urgency=medium
+
+  * Update kb and its integration with sysop and sysop-init.
+  * Refresh knowledge-bundle documentation and record retired tooling.
+  * Expand kb, project initialization and Pi wrapper tests.
+
+ -- sysop maintainers <root@localhost>  Mon, 14 Dec 2026 21:11:42 +0100
+
 sysop (0.2.0) unstable; urgency=medium
 
   * Run Pi locally as the calling user and retire the OpenCode service and

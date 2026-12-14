@@ -4,7 +4,7 @@ title: Install
 description: How to install the Pi-based sysop package, configure Pi and project paths, create or update a machine project, and uninstall the tooling.
 tags: [documentation, install, sysop, package, debian, pi]
 status: draft
-generated: { by: "pi/gpt-6.1-sol", at: "2026-12-14T18:16:15Z" }
+generated: { by: "pi/gpt-6.1-sol", at: "2026-12-14T20:15:01Z" }
 sources:
   - id: wrapper
     resource: file://@SYSOP_BIN@
@@ -12,6 +12,9 @@ sources:
   - id: init
     resource: file://@SYSOP_BIN@-init
     title: sysop-init
+  - id: packaging
+    resource: sysop package checkout Makefile (install and deb targets)
+    title: Package build and installation rules
   - id: pi
     resource: https://pi.dev
     title: Pi installation and CLI documentation
@@ -141,18 +144,80 @@ provided by the package.
 
 # Update and migration
 
-Reinstall the package after updating its source, then refresh each project:
+Updating has two separate steps: install the new commands and payload, then
+refresh the managed files in **each machine project**. Installing the Debian
+package alone does not update existing projects.[^packaging][^init]
+
+## 1. Install the new package
+
+From the sysop source checkout, build and install the desired version. For
+version 0.2.2:
 
 ```bash
-sysop-init --update .           # from the machine project directory
-git diff                        # review the changes
+cd /path/to/sysop
+make check
+make deb
+sudo apt install ./dist/sysop_0.2.2_all.deb
+sysop --version
 ```
+
+If the `.deb` has already been built or downloaded, skip the build commands.
+Use the exact new package filename, rather than a wildcard that can select
+older packages in `dist/`. If its checksum file is available, verify it from
+the checkout before installation:
+
+```bash
+sha256sum -c dist/sysop_0.2.2_all.deb.sha256
+```
+
+A checksum detects corruption; it does not authenticate an untrusted package
+unless the expected checksum came from a trusted source.
+
+For a non-Debian-package installation, reinstall with the **same prefix** used
+originally instead of running APT:[^packaging]
+
+```bash
+make install                    # per-user installation in ~/.local
+# Or, for an existing system-wide source installation:
+sudo make install PREFIX=/usr
+```
+
+Check `command -v sysop sysop-init kb` if `sysop --version` still reports an old
+version: a per-user or other installation earlier on `PATH` may hide the new
+commands. Do not mix installation methods or prefixes unintentionally.
+
+## 2. Refresh each machine project
+
+Run this as the project owner, not with `sudo`. Save or commit local changes
+first: `--update` replaces managed files, including any local edits to them.
+The default project path is `~/src/localhost`; substitute your actual path.[^init]
+
+```bash
+cd ~/src/localhost
+git status --short              # save or commit pending changes before continuing
+sysop-init --update .
+git status --short
+git diff                        # review refreshed files and any migration work
+make check
+# After reviewing, stage only the intended files and commit them:
+git add <reviewed-files>
+git commit -m "Update sysop project to 0.2.2"
+```
+
+Alternatively, invoke `sysop-init --update ~/src/localhost` from any directory,
+then change into that project to review and check it. Repeat for every project.
+The update does not create a commit automatically.[^init]
 
 `--update` refreshes managed instructions, the Makefile, the hook, `bundle/agents/sysop.md`,
 and the documentation pages `install.md`, `sysop.md`, `okn.md`, `kb.md` and the
 shipped [deprecation records](deprecations/index.md).
-It preserves machine-specific bundle files, indexes, logs and everything in
-`scripts/`.[^init] If an existing bundle still declares 0.2, migrate its root
+It preserves existing machine-specific bundle files, indexes, logs and everything
+in `scripts/`, and seeds missing template files.[^init] New documentation links
+may therefore need to be added manually to an existing documentation index.
+
+## 3. Complete legacy migrations
+
+If an existing bundle still declares 0.2, migrate its root
 `bundle/index.md` and content to 0.3 rather than overwriting the index, then
 run `make validate`. Every bundle must retain `documentation/deprecations/index.md`.
 For an older project, add a link to `deprecations/` in its documentation index:
@@ -221,4 +286,5 @@ Debian 11–13 or Ubuntu 20.04–24.04.
 
 [^wrapper]: The sysop wrapper's caller-owned Pi runs, configuration, session handling and reviewed root execution.
 [^init]: The sysop-init managed/seed copy rules, git setup and tool checks.
+[^packaging]: The source checkout Makefile builds `dist/sysop_<version>_all.deb` with `make deb` and installs the commands and payload with `make install`, honoring `PREFIX` and `DESTDIR`.
 [^pi]: Pi's installation and CLI documentation.
