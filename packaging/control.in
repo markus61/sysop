@@ -13,6 +13,7 @@ Description: system administration helper for an AI agent
  root after confirmation, with undo scripts and a ledger.
  .
  Install Pi separately and make pi available on the caller's PATH or set
- PI_BIN. Configure model credentials for the calling account. Bundle reading
- and checks also require okn on PATH and the OKF 0.3 validator from the
- okf-generate skill; neither is included.
+ PI_BIN. Configure model credentials for the calling account. Bundle discovery
+ uses scan.py from the okf-consume skill; validation uses the OKF 0.3 validator
+ from okf-generate. Install both skills separately (or set OKF_SCANNER and
+ OKF_VALIDATOR). No bundle registry or search engine is required.

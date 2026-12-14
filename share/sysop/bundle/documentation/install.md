@@ -4,7 +4,7 @@ title: Install
 description: How to install the Pi-based sysop package, configure Pi and project paths, create or update a machine project, and uninstall the tooling.
 tags: [documentation, install, sysop, package, debian, pi]
 status: draft
-generated: { by: "pi/gpt-6.2-sol", at: "2026-12-14T16:49:06Z" }
+generated: { by: "pi/gpt-6.1-sol", at: "2026-12-14T18:16:15Z" }
 sources:
   - id: wrapper
     resource: file://@SYSOP_BIN@
@@ -38,7 +38,7 @@ unit, server password or agent-specific configuration template is shipped.[^wrap
 | Pi CLI and its runtime | Local agent runs | Install from <https://pi.dev>; use a binary on your `PATH`, or set `PI_BIN` to an absolute path[^pi] |
 | Pi model credentials | Model access | Configure Pi for your own account; keep secrets outside the project and bundle |
 | Project and state access | Reading and writing sessions, ledger, scripts, docs and repository objects | Use locations writable by your account; do not grant world access to conversations |
-| [okn](okn.md) and [kb](kb.md) | Context retrieval and project checks | Install on your `PATH`; `kb` is supplied by this package |
+| [kb](kb.md) and the `okf-consume` skill's scanner | Direct bundle reads, concept discovery and project checks | `kb` is supplied by this package; install the skill separately |
 | Python 3.9+, PyYAML and the `okf-generate` skill's validator | OKF 0.3 validation in `make check`, the commit hook and `kb validate` | Debian packages `python3` and `python3-yaml`; install the skill separately |
 | `etckeeper` | Optional `/etc` history and rollback records | Debian `etckeeper` package |
 | `less` | Optional review pager | Debian `less` package |
@@ -51,10 +51,12 @@ python3 "$HOME/.agents/skills/okf-generate/scripts/validate.py" bundle
 
 `make validate` and `kb validate` use that script by default. Export
 `OKF_VALIDATOR` with an absolute script path if the skill is installed elsewhere.
-`make doctor` checks the caller's tools, the configured Pi executable, PyYAML
-and the validator script, but cannot prove that credentials or project
-permissions work. The Debian package installs the declared APT dependencies;
-install Pi, `okn` and the skill validator separately. Make `pi` available on
+Discovery uses `$HOME/.agents/skills/okf-consume/scripts/scan.py`; export
+`OKF_SCANNER` with an absolute path to override it. Direct reads and `kb check`
+do not require the scanner. `make doctor` checks the caller's tools, the
+configured Pi executable, PyYAML and both skill scripts, but cannot prove that
+credentials or project permissions work. The Debian package installs the
+declared APT dependencies; install Pi and both OKF skills separately. Make `pi` available on
 the caller's `PATH` or set `PI_BIN` before running `sysop`.[^pi]
 
 Root setup remains a reviewed machine-project script. Before Pi is configured,
@@ -102,17 +104,18 @@ with `visudo`; the wrapper no longer uses it.[^wrapper]
 |---|---|
 | `SYSOP_PATH` or `--sysop-path DIR` | Machine project containing `AGENTS.md`, `scripts/` and `bundle/` |
 | `SYSOP_STATE_DIR` | Ledger, run logs, Pi conversations and session pointers; defaults to `~/.local/state/sysop` (or `$XDG_STATE_HOME/sysop`) |
-| `OKF_BUNDLE` | Bundle directory or `okn` registry key |
+| `OKF_BUNDLE` | Bundle directory only; sysop defaults to `$SYSOP_PATH/bundle`; standalone `kb` uses that when `SYSOP_PATH` is set, otherwise `./bundle` |
+| `OKF_SCANNER`, `OKF_VALIDATOR` | Optional absolute paths to the consumer scanner and generator validator |
 | `PI_BIN` | Executable name on your `PATH`, or an accessible absolute executable path |
 
 Use the same state location for `--sudo` calls and normal agent runs. New
 agent-created state is private to your account; atomic `last-session` files have
 mode 600. Existing files are not recursively repermissioned by the wrapper.
 
-Install `okn` and `kb` on your `PATH`. Every project needs their documentation at
-`bundle/documentation/okn.md` and `bundle/documentation/kb.md`; `sysop-init` creates
-and updates both. Bundle registrations are per account, while `OKF_BUNDLE`
-pointing directly at a directory needs no registration.
+Install `kb` on your `PATH`; every project includes its guide at
+`bundle/documentation/kb.md`. `okn` is retired and not required. No bundle
+registration is performed. Relative bundle paths resolve from the caller's
+working directory; use an absolute `OKF_BUNDLE` to work from anywhere.
 
 # Create the project for a machine
 
@@ -128,8 +131,7 @@ default `sysop-init` destination is `~/src/localhost`.
 
 `sysop-init` copies `AGENTS.md`, `INIT.md`, `Makefile`, the commit hook,
 `scripts/README.md` and the bundle skeleton. It initializes git and the first
-commit, enables the hook, registers the bundle as `localhost` when possible,
-and records the destination in `~/.config/sysop/project`. Set `SYSOP_PATH`
+commit, enables the hook, and records the destination in `~/.config/sysop/project`. Set `SYSOP_PATH`
 explicitly when invoking the wrapper; its default is `/usr/local/share/sysop`.
 Existing files are kept unless they are managed files and `--update` was used.[^init]
 
@@ -147,11 +149,21 @@ git diff                        # review the changes
 ```
 
 `--update` refreshes managed instructions, the Makefile, the hook, `bundle/agents/sysop.md`,
-and the documentation pages `install.md`, `sysop.md`, `okn.md` and `kb.md`.
+and the documentation pages `install.md`, `sysop.md`, `okn.md`, `kb.md` and the
+shipped [deprecation records](deprecations/index.md).
 It preserves machine-specific bundle files, indexes, logs and everything in
 `scripts/`.[^init] If an existing bundle still declares 0.2, migrate its root
 `bundle/index.md` and content to 0.3 rather than overwriting the index, then
-run `make validate`.
+run `make validate`. Every bundle must retain `documentation/deprecations/index.md`.
+For an older project, add a link to `deprecations/` in its documentation index:
+`--update` seeds the new section but preserves existing indexes.[^init]
+
+The [okn integration](deprecations/okn.md) is retired. Replace registry keys with
+bundle directory paths, and replace old search commands with `kb scan` followed
+by selected file reads. The scanner provides inventories and trust metadata,
+not ranked, token-budgeted snippets or link expansion. `kb scan --json` uses
+`.concepts[]`, not the former `.sources[]`. The package does not uninstall
+separately installed `okn` binaries, remove registries or stop viewer services.
 
 The package ships no OpenCode configuration, agent rules or sysop systemd
 units. Upgrading removes the retired files from the installed package
@@ -181,11 +193,11 @@ run needs undoing; `applied.tsv` determines what `--sudo --undo` does next.
 
 ```bash
 sysop --version
-command -v sysop sysop-init kb okn sudo flock python3
+command -v sysop sysop-init kb sudo flock python3
 command -v -- "${PI_BIN:-pi}"
 python3 -c 'import yaml'
 kb help
-okn version
+test -r "${OKF_SCANNER:-$HOME/.agents/skills/okf-consume/scripts/scan.py}"
 # In the machine project:
 make check
 SYSOP_PATH="$PWD" sysop --sudo --list
@@ -205,7 +217,7 @@ Debian 11–13 or Ubuntu 20.04–24.04.
 
 # Documented in
 
-[sysop](sysop.md), [kb](kb.md), [okn](okn.md)
+[sysop](sysop.md), [kb](kb.md), [Deprecations](deprecations/index.md)
 
 [^wrapper]: The sysop wrapper's caller-owned Pi runs, configuration, session handling and reviewed root execution.
 [^init]: The sysop-init managed/seed copy rules, git setup and tool checks.

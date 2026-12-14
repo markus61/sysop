@@ -1,19 +1,28 @@
 #!/usr/bin/env bash
 # Smoke test for the sysop package. Runs in a throw-away HOME, so it never
-# touches the real ~/.config, ~/.local/state, the okn registry or any project.
+# touches the real ~/.config, ~/.local/state or any project.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
+export OKF_SCANNER="${OKF_SCANNER:-$HOME/.agents/skills/okf-consume/scripts/scan.py}"
 export OKF_VALIDATOR="${OKF_VALIDATOR:-$HOME/.agents/skills/okf-generate/scripts/validate.py}"
+if [[ ! -r "$OKF_SCANNER" ]]; then
+    echo "Missing OKF scanner: $OKF_SCANNER (install okf-consume or set OKF_SCANNER)" >&2
+    exit 1
+fi
 if [[ ! -r "$OKF_VALIDATOR" ]]; then
     echo "Missing OKF validator: $OKF_VALIDATOR (install the okf-generate skill or set OKF_VALIDATOR)" >&2
     exit 1
 fi
 export HOME="$tmp/home"
-export PATH="$root/bin:$PATH"
+mkdir -p "$tmp/forbidden"
+printf '#!/usr/bin/env bash\necho invoked >> "$OKN_CALL_LOG"\nexit 97\n' > "$tmp/forbidden/okn"
+chmod +x "$tmp/forbidden/okn"
+export OKN_CALL_LOG="$tmp/okn-calls"
+export PATH="$tmp/forbidden:$root/bin:$PATH"
 export XDG_CONFIG_HOME="$HOME/.config"
 export XDG_STATE_HOME="$HOME/.local/state"
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig"
@@ -43,7 +52,14 @@ check "no findings or resolutions in the package" bash -c "
 echo "sysop-init"
 "$root/bin/sysop-init" "$project" >"$tmp/init.log" 2>&1 || { cat "$tmp/init.log"; fail "sysop-init exits 0"; }
 check "AGENTS.md, bundle, scripts/README.md exist, no bin/kb" test -f "$project/AGENTS.md" -a ! -e "$project/bin/kb" -a -f "$project/bundle/localhost.md" -a -f "$project/scripts/README.md"
-check "new projects contain no OpenCode assets" bash -c "test -z \"\$(find '$project' -iname '*opencode*' -print -quit)\""
+check "new projects contain no active OpenCode assets" test ! -e "$project/opencode.jsonc" -a ! -e "$project/opencode.jsonc.in" -a ! -e "$project/bundle/agents/opencode.md"
+check "every bundle has deprecation records and navigation" bash -c '
+    test -f "$1/documentation/deprecations/index.md" &&
+    grep -q "deprecations/" "$1/documentation/index.md" &&
+    grep -qx "status: deprecated" "$1/documentation/deprecations/opencode.md" &&
+    grep -qx "status: deprecated" "$1/documentation/deprecations/okn.md" &&
+    grep -qx "status: deprecated" "$1/documentation/okn.md"
+' _ "$project/bundle"
 mkdir -p "$tmp/pi tools"
 cp /bin/true "$tmp/pi tools/pi"
 PI_BIN="$tmp/pi tools/pi" make -C "$root" doctor >"$tmp/doctor.log"
@@ -70,14 +86,10 @@ check "kb validate rejects invalid OKF" bash -c '
     ! OKF_BUNDLE="$1" kb validate >"$2" 2>&1 && grep -q "E005" "$2"
 ' _ "$tmp/invalid bundle" "$tmp/invalid.log"
 
-if command -v okn >/dev/null; then
-    check "kb validate resolves the registered bundle" env OKF_BUNDLE=localhost kb validate
-    check "make check passes in the new project" make -C "$project" check
-    check "kb context prints the stub" bash -c "cd '$project' && OKF_BUNDLE='$project/bundle' kb context 2>/dev/null | grep -q 'Not documented yet'"
-    check "kb findings and resolutions work when empty" bash -c "cd '$project' && export OKF_BUNDLE='$project/bundle' && kb findings open && kb resolutions firewall"
-else
-    echo "  skip  okn is not installed: make check and kb tests"
-fi
+check "make check passes in the new project" make -C "$project" check
+check "kb context prints the stub" bash -c "cd '$project' && OKF_BUNDLE='$project/bundle' kb context 2>/dev/null | grep -q 'Not documented yet'"
+check "kb findings and resolutions work when empty" bash -c "cd '$project' && export OKF_BUNDLE='$project/bundle' && kb findings open && kb resolutions firewall"
+check "filesystem and scanner command contracts" bash "$root/tests/kb.sh"
 
 echo "idempotence and update"
 "$root/bin/sysop-init" "$project" >"$tmp/again.log" 2>&1
@@ -86,9 +98,18 @@ check "second run leaves git clean" test -z "$(git -C "$project" status --porcel
 echo "local edit" >> "$project/AGENTS.md"
 echo "local edit" >> "$project/bundle/index.md"
 echo "local edit" >> "$project/bundle/documentation/index.md"
+echo "local edit" >> "$project/bundle/documentation/deprecations/index.md"
+echo "local edit" >> "$project/bundle/documentation/deprecations/okn.md"
+rm "$project/bundle/documentation/deprecations/opencode.md"
 "$root/bin/sysop-init" --update "$project" >"$tmp/update.log" 2>&1
 check "--update restores managed files" bash -c "! grep -q 'local edit' '$project/AGENTS.md'"
 check "--update keeps seeded bundle files" bash -c "grep -q 'local edit' '$project/bundle/index.md' && grep -q 'local edit' '$project/bundle/documentation/index.md'"
+
+check "--update restores shipped deprecations and preserves their index" bash -c '
+    test -f "$1/documentation/deprecations/opencode.md" &&
+    ! grep -q "local edit" "$1/documentation/deprecations/okn.md" &&
+    grep -q "local edit" "$1/documentation/deprecations/index.md"
+' _ "$project/bundle"
 
 echo "sysop wrapper"
 check "--version" bash -c "'$root/bin/sysop' --version | grep -q '^sysop '"
@@ -110,12 +131,17 @@ touch "$tmp/prefix/share/sysop/systemd/sysop-opencode.service" \
 make -C "$root" install PREFIX="$tmp/prefix" >/dev/null
 check "install puts kb in place" test -x "$tmp/prefix/bin/kb"
 check "install removes retired OpenCode payloads and empty service directory" bash -c '
-    test ! -e "$1/systemd" && test -z "$(find "$1" -iname "*opencode*" -print -quit)"
+    test ! -e "$1/systemd" &&
+    test ! -e "$1/project/opencode.jsonc.in" &&
+    test ! -e "$1/bundle/agents/opencode.md" &&
+    test -f "$1/bundle/documentation/deprecations/opencode.md"
 ' _ "$tmp/prefix/share/sysop"
 check "installed sysop-init finds its data" bash -c "'$tmp/prefix/bin/sysop-init' --update '$project' >/dev/null 2>&1"
 check "installed sysop reports its version" bash -c "'$tmp/prefix/bin/sysop' --version | grep -q '^sysop [0-9]'"
 make -C "$root" uninstall PREFIX="$tmp/prefix" >/dev/null
 check "uninstall removes everything" test ! -e "$tmp/prefix/bin/sysop" -a ! -e "$tmp/prefix/bin/kb" -a ! -e "$tmp/prefix/share/sysop"
+
+check "nothing invokes legacy okn" test ! -e "$OKN_CALL_LOG"
 
 if (( failures )); then echo "$failures check(s) failed"; exit 1; fi
 echo "all checks passed"

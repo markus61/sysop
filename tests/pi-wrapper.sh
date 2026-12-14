@@ -142,13 +142,26 @@ test "$(head -n 1 "$SYSOP_STATE_DIR/identity")" = human
 test "$(tail -n 1 "$SYSOP_STATE_DIR/identity")" = "$HOME"
 test ! -e "$TEST_SWITCH_LOG"
 
+# Default grep is additive, including on root-result follow-ups.
+grep -Fxq -- '+grep' "$SYSOP_STATE_DIR/argv"
+run --new -- --no-tools > "$tmp/out"
+grep -Fxq -- '+grep' "$SYSOP_STATE_DIR/argv"
+for args in '--tools read' '-t read' '--tools=read' '--no-tools' '-nt' '--no-builtin-tools' '-nbt'; do
+  read -ra tool_args <<< "$args"
+  run --new "${tool_args[@]}" 'explicit tool selection' > "$tmp/out"
+  if grep -Fxq -- '+grep' "$SYSOP_STATE_DIR/argv"; then
+    echo "FAIL: added grep despite explicit tool selection: $args" >&2; exit 1
+  fi
+done
+
 # User tool exclusions retain the non-interactive dialog exclusion.
 for flag in --exclude-tools -xt; do
   run --new "$flag" write 'custom tools' > "$tmp/out"
   test "$(<"$SYSOP_STATE_DIR/excluded-tools")" = ask_user,write
 done
-run --new --exclude-tools=edit 'custom tools equals' > "$tmp/out"
-test "$(<"$SYSOP_STATE_DIR/excluded-tools")" = ask_user,edit
+run --new --exclude-tools=grep 'custom tools equals' > "$tmp/out"
+test "$(<"$SYSOP_STATE_DIR/excluded-tools")" = ask_user,grep
+grep -Fxq -- '+grep' "$SYSOP_STATE_DIR/argv"
 
 # Protocol completion, retries, parser boundaries, piped input and concurrency.
 TEST_RETRY=true TEST_EVENT_COUNT=10000 run --new 'retry recovery' > "$tmp/out"

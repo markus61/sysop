@@ -2,7 +2,7 @@
 
 You are an AI agent on a machine that has no (or foreign) system documentation.
 This repository (`AGENTS.md`, `Makefile`, `bundle/`) was copied or
-cloned here, and the required tools (`okn`, `kb`) are installed system-wide. Scan this machine and build
+cloned here, and `kb` is installed on your PATH and the OKF consumer/generator skills are available. Scan this machine and build
 the bundle that `AGENTS.md` expects. Read `AGENTS.md` first. It still applies
 to everything below.
 
@@ -25,7 +25,7 @@ Document **hardware and the operating system only**:
   images). Mention an application only when the OS depends on it (for example
   `NetworkManager` as the network stack, `docker` as a group that grants
   privilege), and only as a pointer.
-- The documentation workflow's own tools (`okn`, `kb`, `etckeeper`,
+- The documentation workflow's own tools (`kb`, the OKF skills, `etckeeper`,
   `sysop`) belong in the user file, not in the machine inventory.
 
 ## Rules
@@ -62,25 +62,27 @@ Run and record each result. Stop and report if a required tool is missing.
 id -un; echo "AI_AGENT=${AI_AGENT:-}"           # who and which agent
 echo "SYSOP_PATH=${SYSOP_PATH:-} OKF_BUNDLE=${OKF_BUNDLE:-}"   # system-wide settings (step 5)
 grep -E '^(SYSOP_PATH|OKF_BUNDLE)=' /etc/environment   # same, as stored on disk
-command -v okn kb jq git make bash python3       # required for make check
+command -v kb jq git make bash python3           # required for make check
 python3 -c 'import yaml'                        # PyYAML for the OKF validator
 test -r "${OKF_VALIDATOR:-$HOME/.agents/skills/okf-generate/scripts/validate.py}"
 command -v etckeeper                             # needed to track /etc (AGENTS.md)
 git rev-parse --show-toplevel                    # must be this repository
-okn registry list                                # is a bundle registered as "localhost"?
+test -r "${OKF_SCANNER:-$HOME/.agents/skills/okf-consume/scripts/scan.py}"
 ```
 
-- `make check` requires `okn`, `kb`, `jq`, `git`, `make`, `bash`, Python 3.9+
-  with PyYAML, and the `okf-generate` skill's validator. `okn` and `kb` must be installed system-wide (`/usr/local/bin`),
-  not only in one user's `~/.local/bin`, see `bundle/documentation/install.md`.
-  Both are documented in the bundle (`bundle/documentation/okn.md`,
-  `bundle/documentation/kb.md`); a bundle without these two pages is incomplete.
+- `make check` requires `kb`, `git`, `make`, `bash`, Python 3.9+ with PyYAML,
+  and the `okf-generate` skill's validator. Discovery also requires the
+  `okf-consume` scanner (`OKF_SCANNER` overrides its path); `kb findings` uses
+  `jq`. `kb` must be on the caller's PATH; see `bundle/documentation/install.md`
+  and `bundle/documentation/kb.md`. `okn` is retired and must not be installed
+  as a sysop prerequisite.
 - `etckeeper` missing, or `/etc` not tracked (`test -d /etc/.git` fails, and
   note that `/etc/.git` is root-only, so use `etckeeper vcs status` only if it
   works without root): record it, and write a root script in step 5 that
   installs and initializes it. Never leave a loose command for the user.
-- Register the bundle once, if `kb index` fails because `localhost` is
-  unknown: `okn connect "$PWD/bundle" --as localhost`.
+- No bundle registration is needed. From the project root, `kb` defaults to
+  `./bundle` unless `SYSOP_PATH` is set. Set `OKF_BUNDLE="$PWD/bundle"` explicitly
+  when needed; registry keys such as `localhost` are not supported.
 - Enable validation on commit once per clone: `make hooks`.
 - The scripts live in the `scripts/` directory of this repository (outside
   `bundle/`). `sysop-init` created it with a `README.md`. If it is missing, create it, add a
@@ -141,7 +143,7 @@ desktop, no GPU on a headless server). Fallbacks are in the right column.
 | Time, locale | `timedatectl`; `localectl`; `echo $LANG` | |
 | Security features | `mokutil --sb-state`; `ls /dev/tpm*`; `aa-status` or `getenforce` (may be root-only); `cat /sys/kernel/security/lsm`; `lscpu \| grep -i -E 'vulnerab\|virtualization'` | |
 | Virtualization support | `lscpu \| grep -i virtualization`; `ls /dev/kvm`; `systemd-detect-virt` | |
-| Shell and user tools | `getent passwd "$(id -un)"`; `ls -l ~/.bashrc ~/.profile ~/.bash_profile`; `echo $PATH`; `command -v okn sysop pi` | Never `ls -la ~` (`AGENTS.md`, "Context first") |
+| Shell and user tools | `getent passwd "$(id -un)"`; `ls -l ~/.bashrc ~/.profile ~/.bash_profile`; `echo $PATH`; `command -v kb sysop pi` | Never `ls -la ~` (`AGENTS.md`, "Context first") |
 
 Notes:
 
@@ -154,6 +156,11 @@ Notes:
   **finding**. Write it down with its evidence, but fix nothing now.
 
 ## Step 3: Write the bundle
+
+Every bundle must include `bundle/documentation/deprecations/index.md`, linked
+from `bundle/documentation/index.md`. Preserve this section even when empty.
+Retain the OpenCode and `okn` deprecation records. sysop no longer invokes
+`okn`; do not infer that a separately installed copy or old service was removed.
 
 Use OKF 0.3 and the existing files as the style guide. Every concept file has
 this frontmatter:

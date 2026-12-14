@@ -6,7 +6,7 @@ VERSION := $(shell cat share/sysop/VERSION)
 BINDIR  := $(DESTDIR)$(PREFIX)/bin
 DATADIR := $(DESTDIR)$(PREFIX)/share/sysop
 DEBROOT := build/deb/sysop_$(VERSION)_all
-SHELLS  := bin/sysop bin/sysop-init bin/kb share/sysop/project/.githooks/pre-commit tests/run.sh tests/pi-wrapper.sh
+SHELLS  := bin/sysop bin/sysop-init bin/kb share/sysop/project/.githooks/pre-commit tests/run.sh tests/pi-wrapper.sh tests/kb.sh
 
 .PHONY: help check test doctor install uninstall dist deb clean
 
@@ -32,15 +32,17 @@ test:
 	@bash tests/run.sh
 
 doctor:
-	@for t in bash git make jq kb okn "$${PI_BIN:-pi}" sudo flock python3 etckeeper less dpkg-deb; do \
+	@for t in bash git make jq kb "$${PI_BIN:-pi}" sudo flock python3 etckeeper less dpkg-deb; do \
 		if path=$$(command -v -- "$$t") && test -f "$$path" && test -x "$$path"; then printf '  ok       %s\n' "$$t"; \
 		else printf '  missing  %s\n' "$$t"; fi; done
 	@if python3 -c 'import sys, yaml; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then \
 		echo '  ok       Python 3.9+ with PyYAML'; else echo '  missing  Python 3.9+ with PyYAML'; fi
 	@validator="$${OKF_VALIDATOR:-$$HOME/.agents/skills/okf-generate/scripts/validate.py}"; \
 		if test -r "$$validator"; then printf '  ok       %s\n' "$$validator"; else printf '  missing  %s\n' "$$validator"; fi
+	@scanner="$${OKF_SCANNER:-$$HOME/.agents/skills/okf-consume/scripts/scan.py}"; \
+		if test -r "$$scanner"; then printf '  ok       %s\n' "$$scanner"; else printf '  missing  %s\n' "$$scanner"; fi
 	@echo "Runtime: Pi (pi on PATH or PI_BIN) with caller credentials, jq and flock."
-	@echo "Project checks: git, make, kb, okn, Python 3.9+ with PyYAML, and the OKF validator."
+	@echo "Bundle tooling: git, make, kb, Python 3.9+ with PyYAML, the OKF scanner and validator."
 	@echo "Reviewed root runs: sudo. Optional: etckeeper and less. Package builds: dpkg-deb."
 
 install:

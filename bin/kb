@@ -1,68 +1,85 @@
 #!/usr/bin/env bash
-# Token-efficient reader for the localhost OKF bundle.
-# Markdown is the default. JSON is only for scripts, never for reading.
-# Run: bin/kb help
+# Filesystem reader and OKF skill adapter. No registry or search engine.
 set -euo pipefail
 
-BUNDLE="${OKF_BUNDLE:-localhost}"
+BUNDLE="${OKF_BUNDLE:-${SYSOP_PATH:+$SYSOP_PATH/}bundle}"
 
 usage() {
     cat <<'EOF'
-Usage: bin/kb <command> [args]
+Usage: kb <command> [args]
 
-Read (Markdown, model-facing):
-  context [--full]              Print localhost.md, users/<login>.md and, if $AI_AGENT is set,
-                                agents/$AI_AGENT.md. Read first. Without --full the frontmatter
-                                and the "Verify" sections are left out (bin/kb read <file>).
-  index                         Print the bundle router (root index.md).
-  resolutions <query> [budget]  Like find, limited to concepts of type=Resolution.
-  find <query> [budget]         Budgeted section search. Default 600 tokens.
-                                Resolved findings are hidden unless a state flag says otherwise.
-  findings [tag ...]            List type=Finding concepts that carry all given tags
-                                (open, accepted, resolved, high, medium, low, an area).
-  explore <query> [budget]      Same, but allow one-hop link expansion.
-  read <path>                   Print one bundle file exactly.
-  sources <query> [budget]      Compact path:lines list of matching sections.
+Read:
+  context [--full]       Print localhost.md, users/<login>.md and agents/$AI_AGENT.md.
+                        Default: omit frontmatter and Verify sections; read full files
+                        before judging trust, provenance or lifecycle status.
+  index                 Print the bundle router (index.md).
+  read <path>           Print one exact file inside the bundle (leading / is bundle-root).
 
-State flags for find, explore, sources and text (anywhere after the command; the last one wins):
-  --no-resolved                 Hide resolved findings (the default).
-  --resolved                    Include resolved findings.
-  --only-resolved               Show only sections of resolved findings.
-
-Scripts only (JSON is the envelope, not the content):
-  json <query> [budget]         Raw search JSON.
-  text <query> [budget] [jq]    JSON selection piped back to Markdown.
-                                Default jq: .sources[].markdown
+Discover (okf-consume skill; inventories, not ranked or budgeted snippets):
+  scan [filters]        Forward filters to scan.py: --type TYPE, --tag TAG, --grep TEXT,
+                        --current, --stale, --deprecated, --unverified, --now TIME, --json.
+                        --grep is a literal case-insensitive substring of the full file.
+                        --current includes stable/draft, even stale or resolved concepts.
+  findings [tag ...]    List Finding concepts carrying ALL tags (e.g. open high).
+  resolutions [query]  List Resolution concepts, optionally filtered by literal substring.
+                        No token budget or link expansion. Open selected files with read.
 
 Maintenance:
-  validate                      Validate the bundle with the OKF 0.3 skill validator.
-  check                         Check script concepts and finding links: every root-tagged
-                                Resolution has a run count (runs: N in its frontmatter, kept by
-                                sysop --sudo; older concepts: a "# Runs" table or "Not run yet"),
-                                and every resolved finding links its resolution, which links
-                                the finding back.
-  help                          This text.
+  validate              Run the okf-generate validator.
+  check                 Check root script run counts and reciprocal finding/resolution links.
+  help                  This text.
+
+Retired: find, explore, sources, json, text and search-specific flags/contracts.
+Use scan -> inspect relevant indexes -> read selected concepts instead.
+For scripting use scan --json; it returns .concepts[], not search .sources[].
 
 Env:
-  OKF_BUNDLE     Registry key or path. Default: localhost
-  OKF_VALIDATOR  Python validator path. Default: $HOME/.agents/skills/okf-generate/scripts/validate.py
-  AI_AGENT     Calling agent, e.g. sysop. Selects agents/$AI_AGENT.md in `context`.
+  OKF_BUNDLE     Bundle directory (not a registry key). Default: $SYSOP_PATH/bundle
+                 when SYSOP_PATH is set, otherwise ./bundle. Relative to the caller's cwd.
+  OKF_SCANNER    Default: $HOME/.agents/skills/okf-consume/scripts/scan.py
+  OKF_VALIDATOR  Default: $HOME/.agents/skills/okf-generate/scripts/validate.py
+  AI_AGENT      Optional agent name for context.
 
 Examples:
-  bin/kb context
-  bin/kb find "camera green cast"
-  bin/kb find "dkms" --resolved
-  bin/kb sources "dkms" --only-resolved
-  bin/kb resolutions "boot units"
-  bin/kb findings open high
-  bin/kb read system/boot-performance.md
-  bin/kb text "boot 90 second" 600 '.sources[] | select(.relation=="direct") | .markdown'
-  bin/kb sources "vpn dispatcher"
+  kb scan --grep "camera green cast"
+  kb scan --type Resolution --grep "boot units"
+  kb scan --deprecated
+  kb scan --json
+  kb findings open high
+  kb read system/boot-performance.md
 EOF
 }
 
-# Compact view of a bundle file: drops the frontmatter and the "# Verify"
-# section (headings inside code fences do not count).
+die() { echo "kb: $*" >&2; exit 2; }
+
+bundle_root() {
+    [[ -d "$BUNDLE" ]] || die "bundle directory not found: $BUNDLE (set OKF_BUNDLE to a directory; registry keys are no longer supported)"
+    realpath -e -- "$BUNDLE"
+}
+
+# Resolve symlinks before checking containment, including bundle-root / paths.
+bundle_file() {
+    local root path
+    root="$(bundle_root)" || return 1
+    path="$(realpath -e -- "$root/${1#/}")" || return 1
+    [[ "$path" == "$root/"* && -f "$path" ]] || { echo "kb: not a file inside the bundle: $1" >&2; return 1; }
+    printf '%s\n' "$path"
+}
+
+read_file() {
+    local path
+    path="$(bundle_file "$1")" || return 1
+    cat -- "$path"
+}
+
+scan() {
+    local scanner root
+    scanner="${OKF_SCANNER:-$HOME/.agents/skills/okf-consume/scripts/scan.py}"
+    [[ -r "$scanner" ]] || die "OKF scanner not found or unreadable: $scanner (install okf-consume or set OKF_SCANNER)"
+    root="$(bundle_root)" || return 1
+    python3 -- "$scanner" "$root" "$@"
+}
+
 compact() {
     awk '
         NR == 1 && $0 == "---" { in_frontmatter = 1; next }
@@ -73,12 +90,10 @@ compact() {
     '
 }
 
-# Text of the "# <heading>" section of a concept file (up to the next "# " line).
 section() {
     awk -v heading="# $2" '$0 == heading { on = 1; next } /^# / { on = 0 } on' "$1"
 }
 
-# Frontmatter value of a one-line key (only inside the frontmatter).
 frontmatter() {
     awk -v key="$2: " '
         NR == 1 { if ($0 != "---") exit; next }
@@ -86,17 +101,18 @@ frontmatter() {
         index($0, key) == 1 { print substr($0, length(key) + 1); exit }' "$1"
 }
 
-# Script concepts and links between findings and resolutions (see "check").
 check_links() {
     local root errors=0 file rel id tags runs count resolution_file resolution_link
-    root="$(bundle_root)"
+    local -a resolution_links
+    root="$(bundle_root)" || return 1
     fail() { echo "kb check: $*" >&2; errors=$((errors + 1)); }
 
     for file in "$root"/resolutions/*.md; do
         [[ -f "$file" ]] || continue
         [[ "$(basename "$file")" == index.md ]] && continue
-        [[ "$(frontmatter "$file" type)" == Resolution ]] || continue
         rel="resolutions/$(basename "$file")"
+        file="$(bundle_file "$rel")" || { fail "$rel: outside bundle"; continue; }
+        [[ "$(frontmatter "$file" type)" == Resolution ]] || continue
         tags="$(frontmatter "$file" tags)"
         count="$(frontmatter "$file" runs)"
         if [[ -n "$count" ]]; then
@@ -110,8 +126,10 @@ check_links() {
     done
 
     for file in "$root"/findings/*.md; do
+        [[ -f "$file" ]] || continue
         [[ "$(basename "$file")" == index.md ]] && continue
         id="$(basename "$file" .md)"
+        file="$(bundle_file "findings/$id.md")" || { fail "findings/$id.md: outside bundle"; continue; }
         tags="$(sed -n 's/^tags: \[\(.*\)\]$/\1/p' "$file" | tr -d ' ')"
         [[ ",$tags," == *",resolved,"* ]] || continue
         mapfile -t resolution_links < <(section "$file" Resolution | grep -oE '\(/resolutions/[^)#]+\.md\)' | tr -d '()' | sort -u)
@@ -119,9 +137,8 @@ check_links() {
             fail "findings/$id.md: resolved, but its Resolution links no resolution (/resolutions/<name>.md)"
         fi
         for resolution_link in "${resolution_links[@]}"; do
-            resolution_file="$root$resolution_link"
-            if [[ ! -f "$resolution_file" ]]; then
-                fail "findings/$id.md: Resolution links $resolution_link, which does not exist"
+            if ! resolution_file="$(bundle_file "$resolution_link")"; then
+                fail "findings/$id.md: Resolution links $resolution_link, which is missing or outside the bundle"
             elif ! grep -qF "(/findings/$id.md)" "$resolution_file"; then
                 fail "${resolution_link#/}: does not link the finding it resolved (/findings/$id.md)"
             fi
@@ -135,201 +152,58 @@ check_links() {
     echo "kb check: script concepts and findings are linked"
 }
 
-need_arg() {
-    if [[ $# -lt 1 || -z "${1:-}" ]]; then
-        echo "kb: missing argument. Run: bin/kb help" >&2
-        exit 2
-    fi
-}
-
-bundle_root() {
-    okn list --json "$BUNDLE" | jq -r .root
-}
-
-# Finding paths (relative to the bundle root) that carry the "resolved" tag, as a JSON array.
-resolved_paths() {
-    local finding_file tags
-    for finding_file in "$(bundle_root)"/findings/*.md; do
-        [[ "$(basename "$finding_file")" == index.md ]] && continue
-        tags="$(sed -n 's/^tags: \[\(.*\)\]$/\1/p' "$finding_file" | tr -d ' ')"
-        if [[ ",$tags," == *",resolved,"* ]]; then
-            printf '%s\n' "findings/$(basename "$finding_file")"
-        fi
-    done | jq -R . | jq -s .
-}
-
-# Split state flags from the other arguments: sets $state (hide|include|only)
-# and the array $args. The last flag wins.
-state=hide
-args=()
-parse_state_flags() {
-    local arg
-    for arg in "$@"; do
-        case "$arg" in
-            --resolved) state=include ;;
-            --only-resolved) state=only ;;
-            --no-resolved) state=hide ;;
-            *) args+=("$arg") ;;
-        esac
-    done
-}
-
-# search <markdown|json> <query> <budget> [okn flags...]
-# okn cannot exclude a tag, so hiding drops the resolved findings from okn's
-# JSON. The budget and the limit grow by what was dropped (at most twice), so
-# the hits that remain still fill the budget.
-search() {
-    local format="$1" query="$2" budget="$3"
-    shift 3
-    case "$state" in
-        include) okn search "$BUNDLE" "$query" --budget "$budget" "$@" --format "$format" ;;
-        only) okn search "$BUNDLE" "$query" --budget "$budget" "$@" --format "$format" --filter tag=resolved ;;
-        hide)
-            local drop try_budget="$budget" try_limit=12 json dropped_count dropped_tokens round
-            drop="$(resolved_paths)"
-            for round in 1 2 3; do
-                json="$(okn search "$BUNDLE" "$query" --budget "$try_budget" --limit "$try_limit" "$@" --format json)"
-                read -r dropped_count dropped_tokens < <(jq -r --argjson drop "$drop" '
-                    [.sources[] | select(.path as $p | $drop | index($p))]
-                    | "\(length) \(map(.estimatedTokens) | add // 0)"' <<<"$json")
-                [[ "$dropped_count" -eq 0 || "$round" -eq 3 ]] && break
-                try_budget=$((try_budget + dropped_tokens))
-                try_limit=$((try_limit + dropped_count))
-            done
-            jq --argjson drop "$drop" --argjson budget "$budget" '
-                .sources |= map(select(.path as $p | $drop | index($p) | not))
-                | .estimatedTokens = ([.sources[].estimatedTokens] | add // 0)
-                | .budget = $budget' <<<"$json" \
-                | if [[ "$format" == json ]]; then cat; else render_markdown; fi
-            ;;
-    esac
-}
-
-# Markdown rendering of okn's JSON, in the layout of `okn search`.
-render_markdown() {
-    jq -r '
-        "# Open Knowledge Context\n",
-        "Query: \(.query)",
-        "Root: `\(.root)`",
-        "Revision: `\(.revision.indexSha256)` (OKF \(.revision.specVersion))",
-        "Context: \(.estimatedTokens) / \(.budget) estimated tokens",
-        "Sources: \(.sources | length)",
-        "Validation issues: \(.issues | length)\n",
-        (.sources | to_entries[] |
-            "## \(.key + 1). \(.value.heading)\n",
-            "Source: `\(.value.path):\(.value.lineStart)-\(.value.lineEnd)`",
-            "Locator: `\(.value.locator)`",
-            "Relation: `\(.value.relation)`",
-            (.value.score * 100 | round) as $cents
-            | "Score: `\($cents / 100 | floor).\($cents % 100 | tostring | if length < 2 then "0" + . else . end)`\n",
-            "\(.value.markdown)\n")' | sed '$ { /^$/ d }'
-}
-
 cmd="${1:-}"
 shift || true
-
 case "$cmd" in
     context)
+        [[ $# -eq 0 || ( $# -eq 1 && $1 == --full ) ]] || die "usage: kb context [--full]"
         view=compact
-        [[ "${1:-}" == "--full" ]] && view=cat
-        login="$(id -un)"
-        okn get "$BUNDLE" localhost.md | $view
+        [[ "${1:-}" != --full ]] || view=cat
+        read_file localhost.md | $view
         printf '\n'
-        if ! okn get "$BUNDLE" "users/$login.md" 2>/dev/null | $view; then
+        login="$(id -un)"
+        if ! read_file "users/$login.md" 2>/dev/null | $view; then
             echo "kb: no users/$login.md yet. Create it (see users/index.md) once you learn user facts." >&2
         fi
-        # AI_AGENT names the calling agent and selects agents/<AI_AGENT>.md. It
-        # ends up in a path, so accept plain names only. A missing file is
-        # normal when the calling agent has no bundle-specific rules, so stay silent.
         if [[ -n "${AI_AGENT:-}" ]]; then
             if [[ ! "$AI_AGENT" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
                 echo "kb: ignoring invalid AI_AGENT value: $AI_AGENT" >&2
-            elif agent_doc="$(okn get "$BUNDLE" "agents/$AI_AGENT.md" 2>/dev/null)"; then
-                printf '\n'
-                printf '%s\n' "$agent_doc" | $view
+            elif agent_doc="$(read_file "agents/$AI_AGENT.md" 2>/dev/null)"; then
+                printf '\n%s\n' "$agent_doc" | $view
             fi
         fi
         ;;
     index)
-        exec okn get "$BUNDLE"
+        [[ $# -eq 0 ]] || die "usage: kb index"
+        read_file index.md ;;
+    read)
+        [[ $# -eq 1 ]] || die "usage: kb read <path>"
+        read_file "$1" ;;
+    scan) scan "$@" ;;
+    findings)
+        scan --type Finding --json | jq -r --args '
+            ($ARGS.positional | map(ascii_downcase)) as $wanted
+            | .concepts[]
+            | select((($wanted - (.tags | map(ascii_downcase))) | length) == 0)
+            | "\(.path)  [\(.type)]  \(.trust), \(.status), \(if .stale then "stale" else "not stale" end)\n    \(.title)\(if .description then ": " + .description else "" end)"
+        ' -- "$@"
         ;;
     resolutions)
-        need_arg "$@"
-        exec okn search "$BUNDLE" "$1" --budget "${2:-600}" --no-expand --filter type=Resolution
-        ;;
-    find)
-        parse_state_flags "$@"
-        need_arg "${args[@]}"
-        search markdown "${args[0]}" "${args[1]:-600}" --no-expand
-        ;;
-    findings)
-        # State and severity are tags of the type=Finding concepts. Every
-        # argument is a tag that must be present, e.g.: findings open high
-        for finding_file in "$(bundle_root)"/findings/*.md; do
-            [[ "$(basename "$finding_file")" == index.md ]] && continue
-            tags="$(sed -n 's/^tags: \[\(.*\)\]$/\1/p' "$finding_file" | tr -d ' ')"
-            matches_all=1
-            for wanted_tag in "$@"; do
-                [[ ",$tags," == *",$wanted_tag,"* ]] || matches_all=0
-            done
-            if [[ $matches_all -eq 1 ]]; then
-                title="$(sed -n 's/^title: //p' "$finding_file")"
-                IFS=, read -r _ state severity area <<<"$tags"
-                # Sort key: open first, then high severity first.
-                case "$state" in open) state_rank=1 ;; accepted) state_rank=2 ;; *) state_rank=3 ;; esac
-                case "$severity" in high) severity_rank=1 ;; medium) severity_rank=2 ;; *) severity_rank=3 ;; esac
-                printf '%s%s %-9s %-6s %-12s %-40s %s\n' "$state_rank" "$severity_rank" \
-                    "$state" "$severity" "$area" "$(basename "$finding_file" .md)" "$title"
-            fi
-        done | sort | cut -d' ' -f2-
-        ;;
-    explore)
-        parse_state_flags "$@"
-        need_arg "${args[@]}"
-        search markdown "${args[0]}" "${args[1]:-600}"
-        ;;
-    read)
-        need_arg "$@"
-        exec okn get "$BUNDLE" "$1"
-        ;;
-    sources)
-        parse_state_flags "$@"
-        need_arg "${args[@]}"
-        search json "${args[0]}" "${args[1]:-600}" --no-expand \
-            | jq -r '.sources
-                | unique_by([.path, .lineStart, .lineEnd, .heading])[]
-                | "\(.path):\(.lineStart)-\(.lineEnd)  \(.heading)"'
-        ;;
-    json)
-        need_arg "$@"
-        exec okn search "$BUNDLE" "$1" --budget "${2:-600}" --no-expand --format json
-        ;;
-    text)
-        parse_state_flags "$@"
-        need_arg "${args[@]}"
-        search json "${args[0]}" "${args[1]:-600}" --no-expand \
-            | jq -r "${args[2]:-.sources[].markdown}"
+        [[ $# -le 1 && "${1:-}" != -* ]] || die "usage: kb resolutions [query] (no token budget; use kb scan for filters)"
+        if [[ $# -eq 1 ]]; then scan --type Resolution --grep "$1"; else scan --type Resolution; fi
         ;;
     validate)
+        [[ $# -eq 0 ]] || die "usage: kb validate"
         validator="${OKF_VALIDATOR:-$HOME/.agents/skills/okf-generate/scripts/validate.py}"
-        if [[ ! -r "$validator" ]]; then
-            echo "kb: OKF validator not found or unreadable: $validator (set OKF_VALIDATOR to its path)" >&2
-            exit 1
-        fi
-        root="$BUNDLE"
-        if [[ ! -d "$root" ]]; then
-            root="$(bundle_root)"
-        fi
+        [[ -r "$validator" ]] || die "OKF validator not found or unreadable: $validator (set OKF_VALIDATOR to its path)"
+        root="$(bundle_root)"
         exec python3 -- "$validator" "$root"
         ;;
     check)
-        check_links
-        ;;
-    help|-h|--help)
-        usage
-        ;;
-    *)
-        usage >&2
-        exit 2
-        ;;
+        [[ $# -eq 0 ]] || die "usage: kb check"
+        check_links ;;
+    find|explore|sources|json|text)
+        die "'$cmd' is retired: use kb scan --grep <text>, then kb read <path>. For scripts use kb scan --json (.concepts[], not .sources[]). Token budgets, ranked snippets and link expansion are no longer supported." ;;
+    help|-h|--help) usage ;;
+    *) usage >&2; exit 2 ;;
 esac

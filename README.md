@@ -3,7 +3,7 @@
 A helper package for administering a Debian-based machine with an AI agent
 ([Pi](https://pi.dev)). It targets any Debian derivative (Debian,
 Ubuntu, Mint, Raspberry Pi OS, ...) that has `bash`, `git`, `jq`, `make` and
-`dpkg`. Pi, `okn` and the OKF validator are installed separately; the `.deb`
+`dpkg`. Pi and the OKF consumer/generator skills are installed separately; the `.deb`
 declares the APT dependencies, including Python and PyYAML.
 
 It gives every machine the same workflow:
@@ -26,17 +26,22 @@ belong to, and an agent writes them in that machine's project.
 
 ## Quick start
 
-    make doctor                      # which tools are missing (okn, pi, ...)
+    make doctor                      # which tools and skill scripts are missing
     make install                     # sysop, sysop-init and kb into ~/.local
     sysop-init                       # project in ~/src/localhost
     cd ~/src/localhost && make check
     sysop "Follow INIT.md and document this machine"
 
 Before initializing a project, install Python 3.9+ with PyYAML and the
-`okf-generate` skill. Bundle validation runs
+`okf-generate` and `okf-consume` skills. Bundle validation runs
 `python3 "$HOME/.agents/skills/okf-generate/scripts/validate.py" <bundle-root>`.
-Set `OKF_VALIDATOR` if the script lives elsewhere. `okn` is still used for
-reading and search.
+Set `OKF_VALIDATOR` if the script lives elsewhere. Discovery uses
+`$HOME/.agents/skills/okf-consume/scripts/scan.py` (override with `OKF_SCANNER`).
+Use `kb scan --grep "<text>"`, inspect relevant indexes, then `kb read <path>`.
+There is no ranked/budgeted search, link expansion or bundle registry; old search
+commands fail with migration guidance. `kb scan --json` exposes `.concepts[]`,
+not the former search `.sources[]`. `OKF_BUNDLE` must be a directory; standalone
+`kb` defaults to `$SYSOP_PATH/bundle` if set, otherwise `./bundle`.
 
 Before the last command, configure Pi and its credentials for your own account.
 Pi runs as the calling user, including root-result follow-ups; the wrapper never
@@ -62,9 +67,9 @@ Details, requirements, system-wide and `.deb` installs, update and uninstall:
 | `bin/sysop-init` | Creates and updates a project (`--update`, `--no-register`, `--no-git`). |
 | `bin/kb` | The bundle reader and checker, installed system-wide next to `sysop`. |
 | `share/sysop/project/` | `AGENTS.md`, `INIT.md`, `Makefile`, the pre-commit hook, `scripts/README.md`. |
-| `share/sysop/bundle/` | Skeleton bundle: router, stub `localhost.md`, agent rules (`sysop`), empty indexes for users, findings and resolutions, and the documentation pages (`install`, `kb`, `okn`, `sysop`). |
+| `share/sysop/bundle/` | Skeleton bundle: router, stub `localhost.md`, agent rules (`sysop`), empty indexes for users, findings and resolutions, and the documentation pages (`install`, `kb`, legacy `okn`, `sysop`), including `documentation/deprecations/` in every bundle. OpenCode and `okn` are deprecated; sysop no longer invokes or requires either tool. |
 | `share/sysop/VERSION` | Package version. |
-| `tests/run.sh`, `tests/pi-wrapper.sh` | Smoke and Pi integration tests (`make test`) using temporary state and mock agents and checks that agent runs never switch accounts. |
+| `tests/run.sh`, `tests/kb.sh`, `tests/pi-wrapper.sh` | Smoke, filesystem/scanner and Pi integration tests (`make test`) using temporary state and mock agents and checks that agent runs never switch accounts. |
 | `packaging/control.in` | Debian control file for `make deb`. |
 
 ## Portability
@@ -98,6 +103,10 @@ One agent run per state directory is allowed, protecting script attribution.
 Session pointers are updated atomically. `--new` cannot be combined with
 session selection; `--mode`, `--session-dir`, `--no-session`, `--resume` and
 `--export` are rejected. `--help`, `--version` and `--sudo --list` do not need Pi.
+
+Sysop enables Pi's built-in `grep` by default without changing user settings.
+Explicit `--tools`, `--no-tools` and `--no-builtin-tools` selections still take
+precedence. To disable only `grep`, pass `--exclude-tools grep`.
 
 ## Development
 

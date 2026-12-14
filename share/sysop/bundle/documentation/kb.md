@@ -1,14 +1,17 @@
 ---
 type: Documentation
 title: kb (bundle reader and checker)
-description: What kb is, how it differs from okn, its commands, where it is installed (system-wide, no longer bin/kb in each project) and what it checks. Required reading for anyone who installs or changes the sysop package.
+description: How kb reads bundle files, delegates discovery to the OKF consumer scanner, and checks finding and resolution links without a registry or search engine.
 tags: [documentation, kb, tools, install]
 status: draft
-generated: { by: "pi/gpt-6.2-sol", at: "2026-12-14T16:45:23Z" }
+generated: { by: "pi/gpt-6.1-sol", at: "2026-12-14T18:16:15Z" }
 sources:
   - id: kb-help
-    resource: "kb help output from the sysop package"
-    title: kb command-line help
+    resource: "kb help output and bin/kb implementation from the sysop package"
+    title: kb command-line contract
+  - id: scanner
+    resource: "okf-consume skill scripts/scan.py and SKILL.md"
+    title: OKF consumer discovery and trust rules
   - id: install
     resource: /documentation/install.md
     title: sysop installation requirements
@@ -16,62 +19,82 @@ sources:
 
 # Overview
 
-`kb` is a bash helper around [okn](/documentation/okn.md). It gives agents a
-token-efficient way to read the bundle (Markdown output, budgets, no JSON unless a script asks for it)
-and implements the one check okn cannot do: the links between findings,
-resolutions and root script run counts. `AGENTS.md` starts every
-session with `kb context`.
-
-It was `bin/kb` in each project, copied there by `sysop-init`. It is now **one
-system-wide command**, `/usr/local/bin/kb`, the same on every account. Projects
-no longer carry a copy, and `make check` and the commit hook call `kb`. `kb help`
-is the reference; the summary:
+`kb` is a filesystem reader and adapter to the OKF skills, installed once at
+`$PREFIX/bin/kb` alongside `sysop`. It does not need `okn`, a bundle registry or
+a search engine. Discover concepts, inspect relevant indexes, then read only
+the selected documents.[^kb-help][^scanner]
 
 | Command | Effect |
 |---------|--------|
-| `kb context [--full]` | Machine file, user file and agent file, without frontmatter and Verify sections |
-| `kb index`, `kb read <path>` | Router, one exact file |
-| `kb find`, `explore`, `sources <query> [budget]` | Budgeted search (default 600 tokens; `sources` lists locations); resolved findings are hidden unless `--resolved` or `--only-resolved` is given.[^kb-help] |
-| `kb resolutions <query> [budget]` | Budgeted search restricted to `type: Resolution`; does not accept resolved-state flags.[^kb-help] |
-| `kb findings [tag ...]` | Findings that carry all the tags (`open`, `high`, an area) |
-| `kb json`, `kb text` | Scripts only: raw search JSON and back to Markdown |
-| `kb validate` | Run the `okf-generate` skill's Python validator on the bundle directory.[^install] |
-| `kb check` | Every root script concept has a run count (`runs: N`, kept by `sysop --sudo`; older concepts: a `# Runs` row or "Not run yet"); every resolved finding links its resolution, which links the finding back |
+| `kb context [--full]` | Machine file, current user file and optional `agents/$AI_AGENT.md`; default omits frontmatter and Verify sections; `--full` keeps them |
+| `kb index` | Exact root router |
+| `kb read <path>` | Exact bundle-contained file; a leading `/` is relative to the bundle root; traversal and symlink escapes are rejected |
+| `kb scan [filters]` | Forward the consumer scanner's filters, including `--type`, `--tag`, `--grep`, `--current`, `--stale`, `--deprecated`, `--unverified`, `--now` and `--json` |
+| `kb findings [tag ...]` | Scanner-backed Finding inventory matching all supplied tags, case-insensitively |
+| `kb resolutions [query]` | Scanner-backed Resolution inventory, optionally matching a literal substring; no token budget |
+| `kb validate` | Run the generator skill's OKF validator |
+| `kb check` | Check root run counts and reciprocal links between resolved findings and resolutions |
 
-[^kb-help]: `kb help` lists the search commands and which accept resolved-state flags.
+These are the package's command contracts; `kb help` is the reference.[^kb-help]
 
-# Where it lives
+# Discovery and trust
 
-| Item | Value |
-|------|-------|
-| Path | `$PREFIX/bin/kb` (`/usr/local/bin/kb` or `/usr/bin/kb`), installed by the package |
-| Needs | `bash`, `jq`, [okn](okn.md); for validation, Python 3.9+, PyYAML and the skill validator.[^install] |
-| Bundle | `OKF_BUNDLE` (path or registry key, default `localhost`). Set system-wide in `/etc/environment`, so `kb` works from any directory. |
-| Installed by | the package (`make install`, `.deb`): [Install](/documentation/install.md). Root-owned, mode 755 |
+`scan.py` returns concept IDs, paths, types, titles, descriptions, tags, trust
+tiers, lifecycle status and freshness. `--grep` is a case-insensitive literal
+substring match across the path, title and full file. Results are inventories,
+not ranked sections. There are no token budgets, section snippets or link
+expansion. `--current` includes `stable` and `draft` concepts, even if stale or
+tagged `resolved`. No resolved-state filter is applied implicitly.[^scanner]
 
-[^install]: [Install](install.md) lists the validator's default location and `OKF_VALIDATOR` override.
+Use `kb findings open high` to narrow findings, or `kb scan --type Finding
+--tag resolved` to locate closed ones. Open selected files before answering;
+compact context omits the metadata needed to judge trust. Follow `okf-consume`
+for trust, freshness, provenance and conflict handling.[^kb-help][^scanner]
 
-Because `kb` is outside the repository, it is no longer versioned with a
-project. Its source of truth is the sysop package; the project only documents it
-here. Changing `kb` changes every project on the machine at once.
+```bash
+kb scan --grep "firewall"
+kb scan --type Resolution --grep "firewall"
+kb scan --deprecated
+kb scan --json                 # .concepts[], not the old .sources[]
+kb read system/security.md
+```
 
-# Requirement: documentation
+# Configuration
 
-`kb` and `okn` are tools every agent depends on, so their pages are part of every
-project: `bundle/documentation/kb.md` and `bundle/documentation/okn.md`. The
-package ships both with `install.md` and `sysop.md`, and `sysop-init --update`
-replaces them. A change to the command set of either tool must change its page in
-the same commit.
+| Setting | Meaning |
+|---------|---------|
+| `OKF_BUNDLE` | Directory only, relative to the caller's working directory when not absolute; defaults to `$SYSOP_PATH/bundle` if `SYSOP_PATH` is set, otherwise `./bundle` |
+| `OKF_SCANNER` | Scanner script; default `$HOME/.agents/skills/okf-consume/scripts/scan.py` |
+| `OKF_VALIDATOR` | Validator script; default `$HOME/.agents/skills/okf-generate/scripts/validate.py` |
+
+Reads and `kb check` do not require the scanner. Discovery needs Python 3.9+,
+PyYAML and the scanner; `kb findings` also uses `jq`. Validation needs the
+validator. Missing scripts produce actionable errors rather than falling back
+to legacy tools. Use an absolute `OKF_BUNDLE` to work from any directory.[^kb-help][^install]
+
+# Migration
+
+The commands `find`, `explore`, `sources`, `json` and `text` are retired and fail
+with migration guidance. Replace their use with `kb scan --grep <text>`, inspect
+relevant indexes, and `kb read <path>`. Scripts should use `kb scan --json` and
+its `.concepts[]` metadata, not the former search `.sources[]` schema.
+`kb resolutions` no longer accepts a budget. Bundle registry keys are not
+supported: replace `OKF_BUNDLE=localhost` with the actual directory path.[^kb-help]
+
+The deprecated [okn reference](okn.md) remains for history, not installation.
+Every bundle retains the [deprecations section](deprecations/index.md).
+The package refreshes this guide with `sysop-init --update`.[^install]
 
 # Verify
 
 ```bash
-command -v kb; stat -c '%U:%G %a %n' /usr/local/bin/kb
-kb help | head -3
-cd /tmp && kb check                    # works from any directory
-bash -n /usr/local/bin/kb
+kb help
+kb context --full
+kb scan --type Documentation
+kb validate
+kb check
 ```
 
-# Documented in
-
-[Install](/documentation/install.md), [okn](/documentation/okn.md)
+[^kb-help]: `bin/kb` implementation and `kb help` in this package.
+[^scanner]: `okf-consume/SKILL.md`, `references/trust.md` and `scripts/scan.py` in the installed consumer skill.
+[^install]: [Installation requirements and skill configuration](install.md).

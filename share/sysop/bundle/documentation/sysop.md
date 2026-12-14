@@ -4,7 +4,7 @@ title: sysop
 description: The sysop wrapper (`sysop` on `PATH`) that runs Pi locally in this project non-interactively, relays answers (--answer) and runs reviewed scripts in `scripts/` as root (--sudo, --sudo --undo, --list), with ledger, logs and feedback to the agent.
 tags: [documentation, sysop, wrapper, pi, sudo, undo]
 status: stable
-generated: { by: "pi/gpt-6.1-sol", at: "2026-12-13T18:40:00Z" }
+generated: { by: "pi/gpt-6.1-sol", at: "2026-12-14T18:16:15Z" }
 sources:
   - id: script
     resource: file://@SYSOP_BIN@
@@ -39,7 +39,7 @@ page explains what it does and why, for the human reader, in enough detail that 
 |---------|---------|----------|
 | Pi binary | `pi` from the caller's `PATH` | `PI_BIN` (an accessible absolute path also works) |
 | Project directory (`AGENTS.md`, `scripts/`, `bundle/`) | `/usr/local/share/sysop` | `SYSOP_PATH`, flag `--sysop-path DIR` (flag wins). Set explicitly for the project created by `sysop-init`; the wrapper does not read its per-account project registration. |
-| Bundle | `$SYSOP_PATH/bundle` | `OKF_BUNDLE` (directory or okn registry key, as for `kb`). `sysop` exports it for the agent. |
+| Bundle | `$SYSOP_PATH/bundle` | `OKF_BUNDLE` (directory only, resolved relative to the caller's working directory; no registry keys). `sysop` exports it for the agent. |
 | Scripts directory | `scripts/` of the project (inside the project's git repository) | `SYSOP_SCRIPTS_DIR` (the old name `SYSOP_SCRIPTS_REPO` still works) |
 | `sudo` command | `sudo` | `SUDO_BIN` |
 | `/etc` directory (for the record) | `/etc` | `SYSOP_ETC_DIR` |

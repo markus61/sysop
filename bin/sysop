@@ -62,7 +62,7 @@ set -euo pipefail
 
 # SYSOP_PATH is the project directory: AGENTS.md, scripts/ and bundle/ live in it.
 # Environment SYSOP_PATH sets the default, --sysop-path DIR overrides it.
-# OKF_BUNDLE (bundle directory or okn registry key, as for bin/kb) defaults to
+# OKF_BUNDLE (bundle directory, as for bin/kb) defaults to
 # $SYSOP_PATH/bundle.
 SYSOP_PATH="${SYSOP_PATH:-/usr/local/share/sysop}"
 
@@ -88,12 +88,12 @@ else
 fi
 
 [ -n "$SYSOP_PATH" ] || { echo "sysop: --sysop-path must not be empty" >&2; exit 64; }
-# Normalize paths before cd; keep bundle registry keys and executable names
+# Normalize paths before cd; keep executable names
 # (looked up on the caller's PATH) unchanged.
 SYSOP_PATH="$(realpath -m -- "$SYSOP_PATH")"
 readonly SYSOP_PATH
 OKF_BUNDLE="${OKF_BUNDLE:-$SYSOP_PATH/bundle}"
-case "$OKF_BUNDLE" in */*) OKF_BUNDLE="$(realpath -m -- "$OKF_BUNDLE")" ;; esac
+OKF_BUNDLE="$(realpath -m -- "$OKF_BUNDLE")"
 readonly OKF_BUNDLE
 PI_BIN="${PI_BIN:-pi}"
 case "$PI_BIN" in */*) PI_BIN="$(realpath -m -- "$PI_BIN")" ;; esac
@@ -197,7 +197,7 @@ Pi sessions are stored in $SYSOP_STATE_DIR/pi-sessions/.
 
 Project directory (AGENTS.md, scripts/, bundle/):
   --sysop-path DIR   default: $SYSOP_PATH, else /usr/local/share/sysop
-Bundle: $OKF_BUNDLE (directory or okn registry key), default <project>/bundle.
+Bundle directory: $OKF_BUNDLE, default <project>/bundle (no registry keys).
 
 --answer, --new, --sudo and --sysop-path are sysop's own flags. Pi's
 flags (--continue, --session, --fork, --model, --provider, ...) pass through.
@@ -430,10 +430,7 @@ choose_feedback_session() {
 # the agent with the script. sysop counts the runs in its frontmatter (runs: N).
 
 bundle_dir() {
-  case "$OKF_BUNDLE" in
-    */*) printf '%s\n' "$OKF_BUNDLE" ;;
-    *) command -v okn >/dev/null 2>&1 && okn list --json "$OKF_BUNDLE" 2>/dev/null | jq -r '.root // empty' | grep . ;;
-  esac
+  [ -d "$OKF_BUNDLE" ] && printf '%s\n' "$OKF_BUNDLE"
 }
 
 # The run count of a concept on stdin: its runs: frontmatter value, else (older
@@ -849,8 +846,13 @@ EOF
 }
 
 invoke_pi() {
+  local -a default_tools=()
+  # Add grep without replacing Pi's configured tools or an explicit CLI selection.
+  if [ "${has_explicit_tools:-false}" = false ]; then
+    default_tools=(--tools +grep)
+  fi
   "$PI_BIN" --mode json --session-dir "$PI_SESSIONS_DIR" \
-    --append-system-prompt "$(agent_policy)" --exclude-tools ask_user "$@"
+    --append-system-prompt "$(agent_policy)" --exclude-tools ask_user "${default_tools[@]}" "$@"
 }
 
 # A subshell keeps traps, file descriptors and errexit changes local. Serialize
@@ -945,6 +947,7 @@ esac
 # In particular, a model/name/prompt value equal to --sudo is NOT a root flag.
 has_sudo=false
 has_explicit_session=false
+has_explicit_tools=false
 wants_answer=false
 wants_new=false
 has_continue=false
@@ -969,6 +972,11 @@ while [ "$#" -gt 0 ]; do
     --exclude-tools=*)
       [ -n "${arg#*=}" ] || die "--exclude-tools needs a value" 64
       run_args+=(--exclude-tools "ask_user,${arg#*=}") ;;
+    --tools=*)
+      [ -n "${arg#*=}" ] || die "--tools needs a value" 64
+      has_explicit_tools=true; run_args+=(--tools "${arg#*=}") ;;
+    --no-tools|-nt|--no-builtin-tools|-nbt)
+      has_explicit_tools=true; run_args+=("$arg") ;;
     --session|--session-id|--fork|--model|--provider|--api-key|--system-prompt|--append-system-prompt|\
     --tools|-t|--thinking|--models|--extension|-e|--skill|--prompt-template|\
     --theme|--use-theme|--name|-n|--agent-dir|--tui-mode)
@@ -976,6 +984,7 @@ while [ "$#" -gt 0 ]; do
       case "$arg" in
         --session|--session-id) has_explicit_session=true ;;
         --fork) has_continue=true ;;
+        --tools|-t) has_explicit_tools=true ;;
       esac
       run_args+=("$arg" "$1"); shift ;;
     *) run_args+=("$arg") ;;
@@ -996,9 +1005,7 @@ if [ ! -f "$SYSOP_PATH/AGENTS.md" ]; then
   die "instructions file not found: $SYSOP_PATH/AGENTS.md (set --sysop-path or SYSOP_PATH)"
 fi
 
-case "$OKF_BUNDLE" in
-  */*) [ -d "$OKF_BUNDLE" ] || die "bundle directory not found: $OKF_BUNDLE (set OKF_BUNDLE)" ;;
-esac
+[ -d "$OKF_BUNDLE" ] || die "bundle directory not found: $OKF_BUNDLE (set OKF_BUNDLE to a directory; registry keys are no longer supported)"
 
 if [ "$(id -u)" -eq 0 ]; then
   die "run as your normal user; --sudo asks sudo itself"

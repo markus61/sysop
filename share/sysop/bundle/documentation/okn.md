@@ -1,11 +1,15 @@
 ---
 type: Documentation
 title: okn (OpenKnowledge CLI)
-description: What okn is, which commands sysop uses, and how to make it available on your PATH. Required reading for anyone who installs or changes the sysop package.
+description: Historical reference for the retired okn integration, replaced by direct bundle reads and the OKF consumer scanner.
 tags: [documentation, okn, openknowledge, tools, install]
-status: draft
-generated: { by: "pi/gpt-6.2-sol", at: "2026-12-14T16:32:00Z" }
+status: deprecated
+superseded_by: /documentation/kb.md
+generated: { by: "pi/gpt-6.1-sol", at: "2026-12-14T18:16:15Z" }
 sources:
+  - id: deprecation
+    resource: /documentation/deprecations/okn.md
+    title: okn removal and migration
   - id: tooling
     resource: /documentation/install.md
     title: sysop installation requirements
@@ -13,14 +17,22 @@ sources:
 
 # Overview
 
+**Retired:** sysop no longer invokes or requires `okn`. Use [kb](kb.md) for
+direct file reads and consumer-skill discovery. See the [deprecation record](deprecations/okn.md)
+for migration; the remaining sections below describe the former integration,
+not current requirements or installation advice.[^deprecation]
+
+# Historical integration (before removal)
+
+[^deprecation]: [okn removal and migration](deprecations/okn.md).
+
 `okn` (`openknowledge`) provides reading, search and registry lookup for the
 OKF 0.3 bundle. It is not the conformance validator: `make check`, the commit
 hook and `kb validate` use the Python validator from the `okf-generate`
 skill.[^tooling]
 
-`okn` is not a Debian package and the sysop package does not ship it. It is a
-**requirement** ([Install](/documentation/install.md)), and so is this page: a
-project without a current `okn` page is incomplete.
+`okn` was installed separately, not shipped by sysop. This page is retained
+only for old links and history; new installations do not need the tool.
 
 # Where it lives
 

@@ -5,14 +5,14 @@
 # Usage:
 #   sysop-init [DIR]                create DIR (default ~/src/localhost); never overwrites
 #   sysop-init --update [DIR]       refresh the files that belong to the package
-#   sysop-init --no-register ...    do not touch ~/.config/sysop/project or the okn registry
+#   sysop-init --no-register ...    do not touch ~/.config/sysop/project
 #   sysop-init --no-git ...         do not run git init, commit, or set the hooks path
 #
 # Managed files, copied again by --update (review the result with git diff):
 #   AGENTS.md, INIT.md, Makefile, .githooks/, bundle/agents/sysop.md,
 #   bundle/documentation/install.md,
 #   bundle/documentation/sysop.md, bundle/documentation/kb.md,
-#   bundle/documentation/okn.md.
+#   bundle/documentation/okn.md and the shipped deprecation records (not indexes).
 # kb is not copied: the package installs it system-wide (make install).
 # Everything else is seeded once and never overwritten (it holds this machine's
 # facts): the rest of the bundle and scripts/.
@@ -93,7 +93,7 @@ chmod +x "$target/.githooks/pre-commit"
 while IFS= read -r -d '' file; do
     rel="${file#"$share/bundle/"}"
     case "$rel" in
-        agents/sysop.md|documentation/install.md|documentation/sysop.md|documentation/kb.md|documentation/okn.md) kind=managed ;;
+        agents/sysop.md|documentation/install.md|documentation/sysop.md|documentation/kb.md|documentation/okn.md|documentation/deprecations/opencode.md|documentation/deprecations/okn.md) kind=managed ;;
         *) kind=seed ;;
     esac
     put "$file" "$target/bundle/$rel" "$kind"
@@ -123,21 +123,14 @@ if [[ $register == true && $update == false ]]; then
     elif [[ $(head -n 1 "$config_dir/project") != "$target" ]]; then
         echo "note: $config_dir/project points to $(head -n 1 "$config_dir/project"); sysop uses that, or set SYSOP_PATH=$target"
     fi
-    if command -v okn >/dev/null; then
-        if okn registry list 2>/dev/null | awk '$1 == "localhost" {found = 1} END {exit !found}'; then
-            echo "okn: bundle key 'localhost' already exists (okn registry list); kb reads that one"
-        else
-            okn connect "$target/bundle" --as localhost >/dev/null && echo "okn: connected $target/bundle as 'localhost'"
-        fi
-    fi
 fi
 
 missing=()
-for tool in git make jq kb okn python3; do
+for tool in git make jq kb python3; do
     command -v -- "$tool" >/dev/null || missing+=("$tool")
 done
 if (( ${#missing[@]} )); then
-    echo "missing tools: ${missing[*]} (okn: https://openknowledge.sh)"
+    echo "missing tools: ${missing[*]}"
 fi
 pi_bin="${PI_BIN:-pi}"
 command -v -- "$pi_bin" >/dev/null ||
@@ -148,6 +141,9 @@ fi
 validator="${OKF_VALIDATOR:-$HOME/.agents/skills/okf-generate/scripts/validate.py}"
 [[ -r "$validator" ]] ||
     echo "missing OKF validator: $validator (install the okf-generate skill or set OKF_VALIDATOR)"
+scanner="${OKF_SCANNER:-$HOME/.agents/skills/okf-consume/scripts/scan.py}"
+[[ -r "$scanner" ]] ||
+    echo "missing OKF scanner: $scanner (install the okf-consume skill or set OKF_SCANNER)"
 command -v etckeeper >/dev/null ||
     echo "note: etckeeper is not installed. Root scripts commit /etc with it when present; INIT.md step 5 adds a script that installs it."
 
