@@ -1,60 +1,5 @@
 #!/usr/bin/env bash
-# Run a Pi prompt in the 'localhost' system administration project.
-#
-# Usage:
-#   sysop "create a motd that shows up each time I open a shell"
-#   sysop --answer "use the second option"
-#   sysop --new "start over in a fresh session"
-#   sysop --sudo            run the latest script of the current session as root
-#   sysop --sudo --undo     undo the script that was applied last
-#   sysop --model provider/model "some prompt"
-#
-# Pseudo-interactivity: `pi --mode json` is non-interactive, so when a run stops
-# because it needs a decision, send the answer as a follow-up message with
-# sysop's own --answer flag. It targets the session sysop last used.
-#
-# Root: no agent ever runs as root. The normal (user mode) agent writes a
-# script and a companion <script>.undo into the scripts directory
-# ($SCRIPTS_DIR, scripts/ of the project repository, outside the bundle).
-# The bundle documents each script with a `type: Resolution` concept.
-#
-# Which scripts belong to a session: after every agent run sysop compares the
-# content hashes of the scripts directory before and after. New or changed
-# files are recorded for that session ($STATE_DIR/sessions/<session id>), in the
-# order they were written, whatever tool wrote them.
-#
-# Pi runs as the calling user, including root-result follow-ups.
-# Only reviewed scripts run as root through --sudo; no account impersonation.
-# Agent: local Pi CLI (PI_BIN, default pi on PATH), in JSON one-shot mode.
-# Persisted conversations live in $STATE_DIR/pi-sessions. No server is needed.
-# Pi exposes PI_SESSION_ID to its bash tool; scripts embed that as SESSION_ID.
-#
-# `sysop --sudo` then
-#   1. picks the script: the one named on the command line, else the newest
-#      script owned by the calling user (newest file with a bash shebang, an
-#      .undo counting for its script) in the scripts directory,
-#   2. requires its script concept bundle/resolutions/<script>.md, stages the
-#      new or changed script, undo and concept, and shows them exactly as staged,
-#   3. requests a one-run signed approval over the Pi backchannel,
-#   4. commits and runs the approved archive as root with sudo,
-#   5. logs script, output and exit status under $STATE_DIR/runs/ (outside the
-#      bundle, owned by you), appends the run to the ledger
-#      ($STATE_DIR/applied.tsv) and increments `runs:` in the script concept
-#      (whatever the exit status) and commits that,
-#   6. sends the complete output (last 200 lines when longer) and exit status
-#      with a local Pi invocation to the session named by SESSION_ID in the
-#      script (sysop's, pi's or pi-gui's session store). The agent then acts on
-#      the result.
-# `sysop --sudo --undo` runs the .undo of the script applied last, in the version
-# that was applied, and marks it undone only when the undo succeeded. Repeating
-# it walks back through earlier runs. Root never writes to the bundle.
-# All of this lives in this script and in bundle/agents/sysop.md; AGENTS.md
-# stays agent-neutral.
-#
-# Every run exports AI_AGENT=sysop. bin/kb context then prints
-# bundle/agents/sysop.md, which holds the rules for agents started by sysop.
-# Pi's model and tool flags pass through. sysop owns output mode and session
-# storage; ephemeral sessions and interactive session selection are rejected.
+# Local Pi CLI connector; privileged scripts are handled by sysop-sudo.
 
 set -euo pipefail
 
@@ -99,74 +44,18 @@ readonly PI_BIN
 # The scripts live in scripts/ of the project repository. SYSOP_SCRIPTS_REPO is the
 # old name of SYSOP_SCRIPTS_DIR (still honoured).
 readonly SCRIPTS_DIR="$(realpath -m -- "${SYSOP_SCRIPTS_DIR:-${SYSOP_SCRIPTS_REPO:-$SYSOP_PATH/scripts}}")"
-readonly SUDO_BIN="${SUDO_BIN:-sudo}"
-readonly ETC_DIR="$(realpath -m -- "${SYSOP_ETC_DIR:-/etc}")"
 readonly AGENT_NAME="sysop"
 # SYSOP_STATE_DIR can override the ledger and session storage location;
 # default <XDG_STATE_HOME>/sysop.
 readonly STATE_DIR="$(realpath -m -- "${SYSOP_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/sysop}")"
 readonly LAST_SESSION_FILE="$STATE_DIR/last-session"
-readonly RUNS_DIR="$STATE_DIR/runs"
 readonly SESSIONS_DIR="$STATE_DIR/sessions"
 readonly PI_SESSIONS_DIR="$STATE_DIR/pi-sessions"
-readonly LEDGER_FILE="$STATE_DIR/applied.tsv"
-readonly FEEDBACK_MAX_LINES=200
-readonly APPROVAL_NAMESPACE=sysop-approval-v1
-readonly APPROVAL_SIGNERS=/etc/sysop/approvers
-
-# Runs as root through `sudo bash -c`. The snapshot arrives as a tar stream on
-# stdin. Arguments: $1 script (relative to the snapshot root), $2 /etc dir.
-# It only reads: it records /etc (etckeeper git) and package state before and
-# after the script, and prints a summary with the commands that would undo it.
-# sort and comm run with LC_ALL=C: under en_GB.UTF-8 they disagree on the order
-# of the real dpkg list and comm warns "not in sorted order".
-readonly ROOT_RUNNER='
-script=$1; etc_dir=$2; expected=$3
-tmp=$(mktemp -d) || exit 1
-trap "rm -rf \"$tmp\"" EXIT
-cat > "$tmp/snapshot.tar" || exit 1
-actual=$(sha256sum "$tmp/snapshot.tar") || exit 1
-[ "${actual%% *}" = "$expected" ] || { echo "sysop: archive integrity check failed" >&2; exit 1; }
-mkdir "$tmp/work" && tar -x --no-same-owner -C "$tmp/work" -f "$tmp/snapshot.tar" || exit 1
-
-etc_head() { git -C "$etc_dir" rev-parse --short HEAD 2>/dev/null || echo none; }
-etc_dirty() { git -C "$etc_dir" status --porcelain 2>/dev/null | wc -l; }
-packages() { dpkg-query -W -f="\${Package} \${Version}\n" 2>/dev/null | LC_ALL=C sort; }
-cap() { head -n 20; }
-
-pre_head=$(etc_head); pre_dirty=$(etc_dirty); pre_packages=$(packages)
-
-( cd "$tmp/work" && bash -- "$script" </dev/null )
-run_status=$?
-
-post_head=$(etc_head); post_dirty=$(etc_dirty); post_packages=$(packages)
-added=$(LC_ALL=C comm -13 <(printf "%s\n" "$pre_packages") <(printf "%s\n" "$post_packages"))
-removed=$(LC_ALL=C comm -23 <(printf "%s\n" "$pre_packages") <(printf "%s\n" "$post_packages"))
-
-echo "== sysop record (read-only, nothing here was changed by sysop) =="
-echo "script exit status: $run_status"
-echo "/etc: HEAD $pre_head -> $post_head; uncommitted files before: $pre_dirty, after: $post_dirty"
-if [ "$pre_head" != "$post_head" ] && [ "$pre_head" != none ]; then
-  echo "  undo /etc (valid if nothing else changed /etc since): sudo git -C $etc_dir revert --no-edit $pre_head..$post_head"
-fi
-[ "$post_dirty" -gt 0 ] && echo "  WARNING: the script left /etc changes uncommitted. It must run etckeeper commit itself; fix the script."
-if [ -n "$added$removed" ]; then
-  echo "packages: added or upgraded:"; printf "%s\n" "$added" | sed "/^$/d" | cap | sed "s/^/  + /"
-  echo "packages: removed or replaced:"; printf "%s\n" "$removed" | sed "/^$/d" | cap | sed "s/^/  - /"
-else
-  echo "packages: unchanged"
-fi
-exit "$run_status"
-'
-
 usage() {
   cat <<'EOF'
 usage: sysop [--sysop-path DIR] [--new] <prompt...>
        sysop [--sysop-path DIR] [--new] [pi flags] <prompt...>
        sysop [--sysop-path DIR] --answer "<answer>"
-       sysop [--sysop-path DIR] --sudo [--no-continue] [--session ID] [<script>]
-       sysop [--sysop-path DIR] --sudo --undo [--no-continue]
-       sysop [--sysop-path DIR] --sudo --list
        sysop --help | --version
 
 Runs Pi locally in non-interactive JSON mode. A prompt continues the session
@@ -177,19 +66,8 @@ answer it in the session sysop just used:
 
     sysop --answer "use the second option"
 
-Root: when the agent ends with "Needs root: sysop --sudo", use the
-sysop_approval tool in an interactive Pi session. It requests confirmation for
-one apply or undo on the selected local or SSH host and returns the result to
-that session. Direct terminal confirmation is not supported. The execution
-host needs non-interactive sudo authorization, independent of Pi approval.
-
---sudo commits and runs the approved snapshot, logs in $SYSOP_STATE_DIR/runs/
-and counts applies in the script concept. --undo selects the last undoable
-apply. --no-continue skips the legacy Pi subprocess follow-up. --sudo --list
-shows scripts without requiring approval.
-
-Pi always runs as the calling user, without switching accounts.
-Privileged runs require a live signed approval from the Pi backchannel.
+Root scripts: the operator runs sysop-sudo from a separate terminal on the
+execution host. Pi runs as the calling user with Linux no_new_privs (setpriv).
 Agent: pi on your PATH (override PI_BIN). No agent server is needed.
 Configure Pi credentials for your own account. The project, scripts and state
 paths must be accessible to you.
@@ -199,16 +77,21 @@ Project directory (AGENTS.md, scripts/, bundle/):
   --sysop-path DIR   default: $SYSOP_PATH, else /usr/local/share/sysop
 Bundle directory: $OKF_BUNDLE, default <project>/bundle (no registry keys).
 
---answer, --new, --sudo and --sysop-path are sysop's own flags. Pi's
+--answer, --new and --sysop-path are sysop's own flags. Pi's
 flags (--continue, --session, --fork, --model, --provider, ...) pass through.
 --mode, --session-dir, --no-session, --resume and --export are not supported.
 Use -- before literal prompts/arguments that look like flags.
-Only one Pi run may use this state directory at a time. Root-result follow-ups
-also run Pi as the calling user. For all Pi model/tool options, see pi --help.
+Only one Pi run may use this state directory at a time. For all Pi model/tool options, see pi --help.
 EOF
 }
 
 die() { echo "sysop: $1" >&2; exit "${2:-1}"; }
+
+package_share() {
+  local share="$WRAPPER_BIN_DIR/../share/sysop-package"
+  [ -d "$share" ] || share="$WRAPPER_BIN_DIR/../share/sysop"
+  printf '%s\n' "${SYSOP_SHARE:-$share}"
+}
 
 # git runs in the scripts directory, so paths are relative to it. Object names
 # need "./" for that (":./name", "<commit>:./name"), a plain ":name" would be
@@ -297,632 +180,77 @@ record_session_scripts() {
   mv "$file.new" "$file"
 }
 
-# Text of a git object. $1 is ":./path" (index) or "<commit>:./path", relative to
-# the scripts directory. Empty when the object does not exist.
-object_text() { sgit show "$1" 2>/dev/null || true; }
-
-is_bash_text() { awk 'NR == 1 && /^#!.*bash/ { found = 1 } END { exit !found }' <<<"$1"; }
-declares_read_only_text() { awk 'NR <= 15 && /^# sysop: read-only[ \t]*$/ { found = 1 } END { exit !found }' <<<"$1"; }
-calls_etckeeper_commit_text() { grep -q 'etckeeper commit' <<<"$1"; }
-
-# The calling user's newest script in the scripts directory: the newest regular
-# file owned by the user (an .undo counts for its script, with the newer of the
-# two times) whose script has a bash shebang and is owned by the user too.
-# Data files and anything else are ignored.
-latest_script() {
-  local path base mtime uid
-  [ -d "$SCRIPTS_DIR" ] || return 1
-  uid="$(id -u)"
-  for path in "$SCRIPTS_DIR"/*; do
-    [ -f "$path" ] && [ ! -L "$path" ] || continue
-    base="$(basename "${path%.undo}")"
-    case "$base" in README*) continue ;; esac
-    [ -f "$SCRIPTS_DIR/$base" ] && [ ! -L "$SCRIPTS_DIR/$base" ] || continue
-    [ "$(stat -c %u "$path")" = "$uid" ] && [ "$(stat -c %u "$SCRIPTS_DIR/$base")" = "$uid" ] || continue
-    is_bash_text "$(head -n 1 "$SCRIPTS_DIR/$base")" || continue
-    mtime="$(stat -c %.9Y "$path")"
-    printf '%s\t%s\n' "$mtime" "$base"
-  done | LC_ALL=C sort -n -k1,1 | tail -n 1 | cut -f2 | grep .
-}
-
-# The agent session a script reports to: the SESSION_ID=<Pi ID> line near its
-# top. $1 is the script text. Prints nothing when there is none.
-session_id_of_text() {
-  head -n 40 <<<"$1" |
-    sed -nE "s/^SESSION_ID=[\"']?([A-Za-z0-9][A-Za-z0-9._-]*)[\"']?[[:space:]]*(#.*)?\$/\\1/p" |
-    head -n 1
-}
-
-list_root_scripts() {
-  local file name status dirty
-  echo "Scripts in $SCRIPTS_DIR:" >&2
-  for file in "$SCRIPTS_DIR"/*; do
-    [ -f "$file" ] && [ ! -L "$file" ] || continue
-    name="$(basename "$file")"
-    case "$name" in *.undo|README*) continue ;; esac
-    is_bash_text "$(head -n 1 "$file")" || continue
-    if [ -f "$file.undo" ]; then
-      status="undo: $name.undo"
-    elif declares_read_only_text "$(head -n 15 "$file")"; then
-      status="read-only"
-    else
-      status="NO UNDO"
-    fi
-    dirty=""
-    [ -n "$(sgit status --porcelain -- "$name")" ] && dirty=", uncommitted"
-    printf '  %s  [%s%s]\n' "$name" "$status" "$dirty" >&2
-  done
-}
-
-# --- ledger ------------------------------------------------------------------
-# Tab separated, one line per root run.
-#   apply: stamp, apply, script, commit, blob, exit, session, undoable|readonly|none
-#   undo:  stamp, undo, apply stamp, script, commit, blob, exit, session
-# An empty session is written as "-": read splits on tabs, which are
-# whitespace, so empty fields would collapse.
-
-ledger_add() {
-  local IFS=$'\t'
-  mkdir -p "$STATE_DIR"
-  printf '%s\n' "$*" >> "$LEDGER_FILE"
-}
-
-# The last applied script that has an undo and whose undo has not succeeded yet.
-latest_undoable_apply() {
-  [ -s "$LEDGER_FILE" ] || return 1
-  awk -F'\t' '
-    $2 == "undo" && $7 == 0 { undone[$3] = 1 }
-    $2 == "apply" && $8 == "undoable" { count++; line[count] = $0; id[count] = $1 }
-    END { for (i = count; i >= 1; i--) if (!(id[i] in undone)) { print line[i]; exit } }
-  ' "$LEDGER_FILE"
-}
-
-# How often the undo of the apply with this stamp has failed. $1 apply stamp.
-failed_undo_count() {
-  [ -s "$LEDGER_FILE" ] || { echo 0; return 0; }
-  awk -F'\t' -v id="$1" '$2 == "undo" && $3 == id && $7 != 0 { n++ } END { print n + 0 }' "$LEDGER_FILE"
-}
-
-# The stamp of an earlier successful apply of exactly this script content that
-# has not been undone since. $1 script, $2 blob.
-earlier_apply() {
-  [ -s "$LEDGER_FILE" ] || return 0
-  awk -F'\t' -v script="$1" -v blob="$2" '
-    $2 == "undo" && $7 == 0 { undone[$3] = 1 }
-    $2 == "apply" && $3 == script && $5 == blob && $6 == 0 { last = $1 }
-    END { if (last != "" && !(last in undone)) print last }
-  ' "$LEDGER_FILE"
-}
-
-# --- Pi feedback -------------------------------------------------------------
-
-post_to_session() {
-  local file
-  file="$(session_file "$1")" || return 1
-  run_agent --session "$file" -- "$2" </dev/null
-}
-
-session_exists() {
-  session_file "$1" >/dev/null
-}
-
-# Picks the session the result goes to: SESSION_ID in the script that will run
-# ($1 is its git object name), else the fallback already in feedback_session.
-# Dies before the root run when that Pi session is not persisted locally.
-choose_feedback_session() {
-  local sid
-  sid="$(session_id_of_text "$(object_text "$1")")"
-  if [ "$continue_session" = false ]; then
-    review_notes+="result : no Pi subprocess; output and status return on this channel"$'\n'
-  elif [ -n "$sid" ]; then
-    feedback_session="$sid"
-    review_notes+="result : goes to session $sid (SESSION_ID of the script)"$'\n'
-  elif [ -n "$feedback_session" ]; then
-    review_notes+="result : the script has no SESSION_ID; it goes to the session sysop used last: $feedback_session"$'\n'
-  else
-    review_notes+="result : the script has no SESSION_ID and sysop has no session; the output is only logged"$'\n'
-  fi
-  [ "$continue_session" = true ] && [ -n "$feedback_session" ] || return 0
-  session_exists "$feedback_session" ||
-    die "Pi session $feedback_session does not exist in $PI_SESSIONS_DIR; nothing was run (use --no-continue to run without feedback)"
-}
-
-# --- script concept ----------------------------------------------------------
-# Every root script has one concept, bundle/resolutions/<script>.md, prepared by
-# the agent with the script. sysop counts the runs in its frontmatter (runs: N).
-
-bundle_dir() {
-  [ -d "$OKF_BUNDLE" ] && printf '%s\n' "$OKF_BUNDLE"
-}
-
-# The run count of a concept on stdin: its runs: frontmatter value, else (older
-# concepts) the number of dated rows in its "# Runs" table.
-concept_runs() {
-  awk '
-    NR == 1 { if ($0 != "---") exit; fm = 1; next }
-    fm && $0 == "---" { fm = 0; next }
-    fm && /^runs:[ \t]*[0-9]+[ \t]*$/ { v = $0; sub(/^runs:[ \t]*/, "", v); sub(/[ \t]*$/, "", v); found = 1; exit }
-    !fm && /^# / { in_runs = ($0 == "# Runs"); next }
-    in_runs && /^\| *20[0-9][0-9]-/ { rows++ }
-    END { print (found ? v + 0 : rows + 0) }'
-}
-
-# Increments runs: in the concept $1 (adding the key when missing) and prints
-# the new count. Replaces the file atomically, keeping its mode.
-bump_concept_runs() {
-  local file=$1 count tmp
-  count=$(( $(concept_runs < "$file") + 1 ))
-  tmp="$(mktemp "$file.XXXXXX")" || return 1
-  awk -v n="$count" '
-    NR == 1 && $0 == "---" { fm = 1; print; next }
-    fm && /^runs:/ { if (!done) print "runs: " n; done = 1; next }
-    fm && $0 == "---" { if (!done) print "runs: " n; done = 1; fm = 0 }
-    { print }' "$file" > "$tmp" && chmod --reference="$file" "$tmp" && mv -f -- "$tmp" "$file" ||
-    { rm -f -- "$tmp"; return 1; }
-  printf '%s\n' "$count"
-}
-
-# Sets concept_file (and concept_rel, its path in the project repository when
-# it is tracked there) for the script $1. Dies when the concept is missing.
-find_concept() {
-  local bundle top real
-  concept_file=""; concept_rel=""
-  case "$1" in *.undo) return 0 ;; esac
-  bundle="$(bundle_dir)" || die "bundle not found: $OKF_BUNDLE (set OKF_BUNDLE)"
-  concept_file="$bundle/resolutions/$1.md"
-  [ -f "$concept_file" ] && [ ! -L "$concept_file" ] ||
-    die "no script concept $concept_file; the agent prepares it together with the script. Nothing was run"
-  top="$(sgit rev-parse --show-toplevel)"
-  real="$(realpath -- "$concept_file")"
-  case "$real" in "$top"/*) concept_rel="${real#"$top"/}" ;; esac
-}
-
-# Counts the run in the script concept and commits only that file, whatever
-# the exit status. Sets concept_count. A failure here never hides the result.
-record_concept_run() {
-  concept_count=""
-  [ -n "$concept_file" ] || return 0
-  concept_count="$(bump_concept_runs "$concept_file")" ||
-    { echo "sysop: WARNING: could not update runs: in $concept_file" >&2; concept_count=""; return 0; }
-  echo "sysop: $concept_file: runs: $concept_count" >&2
-  [ -n "$concept_rel" ] || return 0
-  git -C "$(sgit rev-parse --show-toplevel)" commit -q --no-verify --only \
-    -m "sysop: $script_rel run $concept_count (exit $root_status, $run_stamp)" -- "$concept_rel" ||
-    echo "sysop: WARNING: could not commit $concept_rel" >&2
-}
-
-# --- sudo mode ---------------------------------------------------------------
-
-# Resolves the script to apply into script_rel.
-resolve_apply_script() {
-  local arg=${1:-} real
-  if [ -z "$arg" ]; then
-    script_rel="$(latest_script)" ||
-      die "no script of yours ($(id -un)) found in $SCRIPTS_DIR. Name one, or see: sysop --sudo --list"
-    script_origin="your newest script in $SCRIPTS_DIR"
-    return
-  fi
-  case "$arg" in
-    */*) ;;
-    *) arg="$SCRIPTS_DIR/$arg" ;;
-  esac
-  [ ! -L "$arg" ] || die "refusing a symlink: $arg"
-  real="$(realpath -e -- "$arg")" || die "no such file: $arg"
-  [ "$(dirname "$real")" = "$(realpath "$SCRIPTS_DIR")" ] ||
-    die "only scripts directly in $SCRIPTS_DIR can run as root"
-  script_rel="$(basename "$real")"
-  script_origin="named on the command line"
-}
-
-# Stages the dirty files that belong to this run: the script, its undo, its
-# concept and the files the session changed. Sets staged_files. Nothing else
-# is touched.
-stage_session_files() {
-  local candidate session_file="$SESSIONS_DIR/$session_id"
-  local -a candidates=("$script_rel") dirty=()
-  [ -f "$SCRIPTS_DIR/$script_rel.undo" ] && candidates+=("$script_rel.undo")
-  if [ -n "$session_id" ] && [ -f "$session_file" ]; then
-    while IFS= read -r candidate; do candidates+=("$candidate"); done < "$session_file"
-  fi
-  while IFS= read -r candidate; do
-    [ -f "$SCRIPTS_DIR/$candidate" ] || continue
-    [ -n "$(sgit status --porcelain -- "$candidate")" ] && dirty+=("$candidate")
-  done < <(printf '%s\n' "${candidates[@]}" | awk '!seen[$0]++')
-  if [ -n "${concept_rel:-}" ] && [ -n "$(sgit status --porcelain -- "$concept_file")" ]; then
-    dirty+=("$concept_file")
-  fi
-  sgit diff --cached --quiet -- . ||
-    die "the index has staged changes in $SCRIPTS_DIR. Commit or reset them first"
-  if [ -n "$concept_rel" ]; then
-    sgit diff --cached --quiet -- "$concept_file" ||
-      die "the script concept already has staged changes. Commit or reset them first"
-  fi
-  staged_files=("${dirty[@]}")
-  [ "${#staged_files[@]}" -gt 0 ] || return 0
-  sgit add -- "${staged_files[@]}"
-}
-
-# Commits the staged files (what the user just confirmed) and forgets them, so
-# the exit trap has nothing left to unstage. $1 the script they belong to.
-commit_staged_files() {
-  [ "${#staged_files[@]}" -gt 0 ] || return 0
-  # Only these files, even if the user staged other things in the project. The
-  # pre-commit hook validates the bundle, which has nothing to do with this
-  # commit and must not block a run that was just confirmed.
-  [ "$(sgit rev-parse HEAD)" = "$approval_parent" ] || die "HEAD changed during review; retry"
-  GIT_INDEX_FILE="$approval_dir/index" sgit commit -q --no-verify \
-    -m "sysop: $1 (approved via Pi; requested by $(id -un))" -m "Files: ${staged_files[*]}"
-  staged_files=()
-}
-
-unstage_session_files() {
-  [ "${#staged_files[@]}" -gt 0 ] && sgit reset -q -- "${staged_files[@]}" || true
-}
-
-# Sets script_kind and undo_rel for the staged version of script_rel.
-classify_apply_script() {
-  local text undo_text
-  text="$(object_text ":./$script_rel")"
-  [ -n "$text" ] || die "$script_rel is not in the scripts directory"
-  is_bash_text "$text" || die "$script_rel is not a bash script (no bash shebang)"
-  undo_rel=""
-  case "$script_rel" in
-    *.undo) script_kind="undo script" ;;
-    *)
-      undo_text="$(object_text ":./$script_rel.undo")"
-      if [ -n "$undo_text" ]; then
-        is_bash_text "$undo_text" || die "$script_rel.undo is not a bash script (no bash shebang)"
-        undo_rel="$script_rel.undo"
-        script_kind="change script with undo"
-      elif declares_read_only_text "$text"; then
-        script_kind="read-only (declared by the script)"
-      else
-        script_kind="NO UNDO SCRIPT"
-      fi
-      ;;
-  esac
-}
-
-# Pin the snapshot before requesting signed consent. A scratch index preserves
-# unrelated staged changes and prevents git commit from rereading worktree files.
-confirm_root_run() {
-  local source=$1 shown_path text signature="" nonce digest
-  shift
-  approval_parent="$(sgit rev-parse HEAD)"
-  if [ "$source" = index ]; then
-    approved_tree="$approval_parent"
-    if [ "${#staged_files[@]}" -gt 0 ]; then
-      approved_tree="$(sgit write-tree)"
-      GIT_INDEX_FILE="$approval_dir/index" sgit read-tree "$approval_parent"
-      sgit diff --binary --no-relative --no-ext-diff --no-renames "$approval_parent" "$approved_tree" -- "${staged_files[@]}" |
-        GIT_INDEX_FILE="$approval_dir/index" git -C "$(sgit rev-parse --show-toplevel)" apply --cached ||
-          die "could not pin files for approval"
-      approved_tree="$(GIT_INDEX_FILE="$approval_dir/index" sgit write-tree)"
-    fi
-  else
-    approved_tree="$source"
-  fi
-  sgit archive --format=tar "$approved_tree" -- . > "$approval_dir/snapshot.tar"
-  digest="$(sha256sum "$approval_dir/snapshot.tar")"
-  approved_digest="${digest%% *}"
-  read -r nonce </proc/sys/kernel/random/uuid
-  {
-    printf 'Action: %s\nScript: %s (%s)\nKind: %s\n' "$run_action" "$run_script" "$script_origin" "$script_kind"
-    printf '%s' "${review_notes:-}"
-    for shown_path in "$@"; do
-      text="$(object_text "$approved_tree:./$shown_path")"
-      declares_read_only_text "$text" || calls_etckeeper_commit_text "$text" ||
-        printf 'WARNING: %s does not call etckeeper commit.\n' "$shown_path"
-    done
-    if [ "$run_action" = apply ] && [ "$script_kind" = "NO UNDO SCRIPT" ]; then
-      printf 'WARNING: this script has no undo and is not declared read-only.\n'
-    fi
-    if [ -n "$concept_file" ]; then
-      printf '\n--- Script concept: %s ---\n' "$concept_file"
-      if [ -n "$concept_rel" ]; then
-        sgit show "$approved_tree:$concept_rel"
-      else
-        head -c 262145 -- "$concept_file"
-      fi
-    fi
-  } > "$approval_dir/notes"
-  python3 - "$approval_dir" "$nonce" "$(hostname)" "$(id -un)" "$SYSOP_PATH" \
-    "$run_action" "$run_script" "$approved_digest" "$@" > "$approval_dir/request" <<'PY' || die "could not make a complete approval request"
-import json, pathlib, sys, tarfile, unicodedata
-
-folder, nonce, host, user, project, action, script, digest, *required = sys.argv[1:]
-folder = pathlib.Path(folder)
-limit = 256 * 1024
-
-def checked_text(value):
-    if any(unicodedata.category(c) in ('Cc', 'Cf', 'Zl', 'Zp') and c not in '\t\n' for c in value):
-        sys.exit('sysop: review contains unsafe display characters')
-    return value
-
-with (folder / 'notes').open('rb') as notes:
-    raw = notes.read(limit + 1)
-size = len(raw)
-review = [checked_text(raw.decode('utf-8'))]
-seen = set()
-with tarfile.open(folder / 'snapshot.tar', mode='r|') as snapshot:
-    for entry in snapshot:
-        name = entry.name
-        if entry.isdir():
-            continue
-        if (not entry.isfile() or name.startswith('/') or '..' in name.split('/')
-                or name in seen or '\n' in name or '\t' in name):
-            sys.exit('sysop: unsupported archive member in review')
-        size += entry.size + len(name) + 32
-        if size > limit:
-            sys.exit('sysop: archive is too large to review')
-        seen.add(name)
-        contents = snapshot.extractfile(entry).read().decode('utf-8')
-        review.extend([f'\n--- {checked_text(name)} (mode {entry.mode:o}) ---\n', checked_text(contents), '\n'])
-if not set([script, *required]).issubset(seen):
-    sys.exit('sysop: a required script or undo is missing from the archive')
-request = dict(protocol='sysop-approval-v1', nonce=nonce, host=checked_text(host),
-               user=checked_text(user), project=checked_text(project), action=action,
-               script=script, sha256=digest, review=''.join(review))
-line = json.dumps(request, ensure_ascii=False)
-if len(line.encode('utf-8')) + 1 > limit:
-    sys.exit('sysop: approval request exceeds the review limit')
-print(line)
-PY
-  cat "$approval_dir/request"
-  if ! IFS= read -r -t 300 -n 16385 signature ||
-     [[ ! "$signature" =~ ^[A-Za-z0-9+/]+={0,2}$ ]] || [ "${#signature}" -gt 16384 ]; then
-    die "no valid approval on the Pi backchannel; nothing was run"
-  fi
-  printf '%s' "$signature" | base64 -d > "$approval_dir/signature" || die "invalid approval signature"
-  ssh-keygen -Y verify -f "$APPROVAL_SIGNERS" -I sysop-approver -n "$APPROVAL_NAMESPACE" \
-    -s "$approval_dir/signature" < "$approval_dir/request" >&2 || die "untrusted approval; nothing was run"
-  approved_at=$SECONDS
-}
-
-# Runs $run_script from $run_commit as root; log_file, run_stamp and
-# root_status are set.
-run_root_script() {
-  local name start ready reply=""
-  sgit diff --quiet "$approved_tree" "$run_commit" -- . || die "committed scripts differ from approved snapshot"
-  [ "$((SECONDS - approved_at))" -lt 15 ] || die "approval expired before sudo; retry in Pi"
-  # Refuse even a valid signature if the client has already disconnected.
-  read -r ready </proc/sys/kernel/random/uuid
-  printf 'sysop-ready-v1 %s\n' "$ready"
-  if ! IFS= read -r -t 5 -n 37 reply || [ "$reply" != "$ready" ]; then
-    die "Pi approval backchannel closed before sudo; nothing was run"
-  fi
-  run_stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-  name="$(basename "$run_script")"
-  mkdir -p "$RUNS_DIR"
-  log_file="$RUNS_DIR/$run_stamp-$name.log"
-  {
-    echo "action: $run_action"
-    echo "script: $run_script"
-    echo "commit: $(sgit log -1 --format='%h %s' "$run_commit")"
-    echo "blob:   $run_blob"
-    echo "kind:   $script_kind"
-    echo "user:   $(id -un)   started: $run_stamp"
-    echo "-----"
-  } | tee "$log_file" >&2
-  start=$SECONDS
-  # The root runner verifies the bytes before it unpacks or executes them.
-  set +e
-  "$SUDO_BIN" -n bash -c "$ROOT_RUNNER" sysop-root "$run_script" "$ETC_DIR" "$approved_digest" \
-    < "$approval_dir/snapshot.tar" 8>&- 2>&1 |
-    tee -a "$log_file"
-  root_status=${PIPESTATUS[0]}
-  set -e
-  { echo "-----"; echo "exit: $root_status   duration: $((SECONDS - start))s"; } | tee -a "$log_file"
-}
-
-# The follow-up message for the user-mode agent: the script output, its exit
-# status and what sysop recorded. sysop adds no judgement of its own.
-feedback_message() {
-  local lines
-  lines="$(wc -l < "$log_file")"
-  printf '[sysop --sudo] The root run finished. Action: %s. Script: %s (%s). Exit status: %s. Ledger stamp: %s.\n' \
-    "$run_action" "$run_script" "$script_kind" "$root_status" "$run_stamp"
-  if [ -n "${concept_count:-}" ]; then
-    printf 'sysop counted this run in the script concept %s (runs: %s) and committed it. Do not change that count or add a run record.\n' \
-      "$concept_file" "$concept_count"
-  fi
-  if [ "$lines" -le "$FEEDBACK_MAX_LINES" ]; then
-    printf 'Output (complete; log also at %s):\n' "$log_file"
-    cat "$log_file"
-  else
-    printf 'Output (last %s of %s lines; complete log, readable by you: %s):\n' "$FEEDBACK_MAX_LINES" "$lines" "$log_file"
-    tail -n "$FEEDBACK_MAX_LINES" "$log_file"
-  fi
-  printf '\nYou are the normal (non-root) agent again. Act on this output and exit status: verify the actual machine state without root and tell the user the result. Never claim a change the output does not show. Do not copy secrets from the output.\n'
-  if [ "$root_status" -eq 0 ]; then
-    printf 'The %s succeeded. Update bundle facts the change affected, as AGENTS.md requires.\n' "$run_action"
-  else
-    printf 'The %s FAILED. Diagnose from the output without root and explain it. If a corrected or follow-up root script is needed, prepare it like any root step (script, undo, script concept), give a risk assessment and hand over again with "Needs root: sysop --sudo"; otherwise suggest the next steps.\n' "$run_action"
-  fi
-}
-
-sudo_mode() {
-  local continue_session=true explicit_session="" script_arg="" want_undo=false want_list=false arg
-  while [ "$#" -gt 0 ]; do
-    arg=$1; shift
-    case "$arg" in
-      --sudo) ;;
-      --no-continue) continue_session=false ;;
-      --list) want_list=true ;;
-      --session|-s) explicit_session="${1:-}"; shift || true ;;
-      --undo) want_undo=true ;;
-      -*) die "unknown option in sudo mode: $arg" 64 ;;
-      *) [ -z "$script_arg" ] || die "only one script at a time" 64; script_arg=$arg ;;
-    esac
-  done
-
-  scripts_in_git || die "scripts directory is not inside a git work tree: $SCRIPTS_DIR"
-  cd "$SYSOP_PATH"
-
-  if [ "$want_list" = true ]; then
-    list_root_scripts
-    exit 0
-  fi
-
-  [ ! -t 0 ] || die "--sudo requires the Pi approval backchannel, not a terminal"
-  mkdir -p -m 700 -- "$STATE_DIR"
-  exec 8>"$STATE_DIR/sudo.lock"
-  flock -n 8 || die "another sysop privileged run is active"
-  approval_dir="$(mktemp -d)"
-  staged_files=()
-  trap 'unstage_session_files || true; rm -rf -- "$approval_dir"' EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-
-  session_id="$explicit_session"
-  [ -n "$session_id" ] || { [ -s "$LAST_SESSION_FILE" ] && session_id="$(cat "$LAST_SESSION_FILE")"; } || true
-
-  staged_files=()
-  review_notes=""
-  concept_file=""; concept_rel=""; concept_count=""
-  local feedback_session="$session_id" apply_stamp="" apply_exit="" apply_session="" flavor="" line
-  local -a shown=()
-
-  if [ "$want_undo" = true ]; then
-    [ -z "$script_arg" ] || die "--undo takes no script name: it undoes the script applied last" 64
-    line="$(latest_undoable_apply || true)"
-    [ -n "$line" ] || die "nothing to undo: no applied script with an undo script is recorded"
-    IFS=$'\t' read -r apply_stamp _ script_rel run_commit run_blob apply_exit apply_session flavor <<<"$line"
-    undo_rel="$script_rel.undo"
-    sgit cat-file -e "$run_commit:./$undo_rel" 2>/dev/null ||
-      die "$undo_rel is missing in commit $run_commit"
-    run_action="undo"; run_script="$undo_rel"
-    script_kind="undo of $script_rel"
-    script_origin="applied $apply_stamp, exit $apply_exit, commit $(sgit rev-parse --short "$run_commit")"
-    [ "$apply_session" = "-" ] || feedback_session="$apply_session"
-    shown=("$undo_rel")
-    if [ "$(failed_undo_count "$apply_stamp")" -gt 0 ]; then
-      # The applied version of the undo already failed once, and fixing it in
-      # the repository would never help. Offer the current version instead,
-      # reviewed and committed like any other script.
-      [ "$apply_session" = "-" ] || session_id="$apply_session"
-      stage_session_files
-      [ -n "$(object_text ":./$undo_rel")" ] || die "$undo_rel is not in the scripts directory any more"
-      review_notes+="note   : an earlier run of this undo failed; showing its current version, not the applied one"$'\n'
-      choose_feedback_session ":./$undo_rel"
-      confirm_root_run index "${shown[@]}"
-      commit_staged_files "$undo_rel"
-      run_commit="$(sgit rev-parse HEAD)"
-    else
-      choose_feedback_session "$run_commit:./$undo_rel"
-      confirm_root_run "$run_commit" "${shown[@]}"
-    fi
-    run_blob="$(sgit rev-parse "$run_commit:./$undo_rel")"
-  else
-    run_action="apply"
-    resolve_apply_script "$script_arg"
-    local script_session
-    script_session="$(session_id_of_text "$(cat "$SCRIPTS_DIR/$script_rel")")"
-    [ -z "$script_session" ] || session_id="$script_session"
-    find_concept "$script_rel"
-    stage_session_files
-    classify_apply_script
-    run_script="$script_rel"
-    shown=("$script_rel")
-    [ -z "$undo_rel" ] || shown+=("$undo_rel")
-    local earlier script_blob
-    script_blob="$(sgit rev-parse ":./$script_rel")"
-    earlier="$(earlier_apply "$script_rel" "$script_blob")"
-    [ -z "$earlier" ] || review_notes+="note   : this exact script was already applied at $earlier and not undone since"$'\n'
-    if [ "${#staged_files[@]}" -gt 1 ]; then
-      review_notes+="also   : committed with it: $(printf '%s ' "${staged_files[@]}")"$'\n'
-    fi
-    choose_feedback_session ":./$script_rel"
-    confirm_root_run index "${shown[@]}"
-    commit_staged_files "$script_rel"
-    run_commit="$(sgit rev-parse HEAD)"
-    sgit cat-file -e "$run_commit:./$script_rel" || die "$script_rel is not in commit $run_commit"
-    run_blob="$(sgit rev-parse "$run_commit:./$script_rel")"
-  fi
-
-  run_root_script
-
-  if [ "$run_action" = "undo" ]; then
-    ledger_add "$run_stamp" undo "$apply_stamp" "$script_rel" "$run_commit" "$run_blob" "$root_status" "${feedback_session:--}"
-  else
-    case "$script_kind" in
-      "change script with undo") flavor=undoable ;;
-      read-only*) flavor=readonly ;;
-      *) flavor=none ;;
-    esac
-    ledger_add "$run_stamp" apply "$script_rel" "$run_commit" "$run_blob" "$root_status" "${session_id:--}" "$flavor"
-    record_concept_run
-  fi
-
-  if [ "$continue_session" = false ] || [ -z "$feedback_session" ]; then
-    echo "sysop: log: $log_file" >&2
-    exit "$root_status"
-  fi
-
-  echo "sysop: continuing Pi session $feedback_session with the result ..." >&2
-  if post_to_session "$feedback_session" "$(feedback_message)"; then
-    echo "sysop: Pi follow-up completed in session $feedback_session." >&2
-  else
-    echo "sysop: could not deliver the result to session $feedback_session; log: $log_file" >&2
-    [ "$root_status" -ne 0 ] || exit 1
-  fi
-  exit "$root_status"
-}
+session_exists() { session_file "$1" >/dev/null; }
 
 # --- agent runs --------------------------------------------------------------
 
-# Supply the hand-over contract on every invocation, including old projects
-# and resumed sessions whose context still describes an interactive agent.
+# The installed template is the source of truth for both sysop-init and the
+# runtime prompt. Include all subsections, stopping at the next peer heading.
+root_policy() {
+  awk '/^## Root privileges[[:space:]]*$/ { found=1; next }
+       found && /^##? / { exit }
+       found' "$1"
+}
+
+# Supply current instructions on every invocation, including old projects
+# and resumed sessions.
 agent_policy() {
-  printf 'sysop project: %s\nRoot scripts directory: %s\n' "$SYSOP_PATH" "$SCRIPTS_DIR"
+  local kb_bin
+  kb_bin="$WRAPPER_BIN_DIR/kb"
+  [ -x "$kb_bin" ] || kb_bin=kb
+  printf 'sysop project: %s\nRoot scripts directory: %s\nBundle directory: %s\nKB command (shell-escaped): %q\n' \
+    "$SYSOP_PATH" "$SCRIPTS_DIR" "$OKF_BUNDLE" "$kb_bin"
   cat <<'EOF'
 You are running under sysop in non-interactive JSON mode. This invocation's
 workflow takes precedence over older project/session instructions about
-preparation approval, interactive questions or an agent server.
+bundle retrieval, preparation approval, interactive questions or an agent server.
 Run Pi tools as the calling user; never impersonate a sysop Unix account.
 
-When the user requests a change requiring root, the request authorizes you to
-PREPARE it on the user's behalf, not to execute it: diagnose without root,
-then write, without asking for separate permission:
-1. an idempotent root script in the root scripts directory above,
-2. its companion <script>.undo (or "# sysop: read-only" instead), and
-3. its script concept bundle/resolutions/<script>.md (type: Resolution,
-   frontmatter "runs: 0"), and no other documentation.
-The concept describes the script and does not depend on its exit status; sysop
-increments runs: itself. Do not stop at "requires root" or ask whether to
-prepare. Use executable Bash files with set -euo pipefail and a root guard.
-Embed the literal PI_SESSION_ID from your bash tool environment as SESSION_ID
-in both scripts. Follow the project's backup, undo and etckeeper rules.
-Do not commit these files: sysop commits exactly what the human reviews.
-Never run sudo, doas, su, pkexec, sysop --sudo, or the root script yourself.
-In an interactive Pi session the sysop_approval tool is the reviewed exception;
-it asks the user before authorizing that exact run.
-Then give the user a risk assessment (what changes, what can go wrong, how
-likely and severe, what the undo restores and what not) and hand over exactly
-one root step, ending with:
-Needs root: sysop --sudo
-and one line saying what the root run does, then stop. sysop --sudo runs the
-newest script owned by the user, so write helpers first and the main script
-last. A privileged run needs a signed one-run approval from interactive Pi.
-The human reviews and confirms it in that session.
+Use Pi's read tool for bundle Markdown, including index.md and relevant
+sub-indexes. Do not shell out to kb index or kb read. For kb context, kb scan
+and other kb commands, use the KB command shown above instead of a bare kb
+from PATH. Use a scan only when you need to discover files, then read the
+selected files directly under the bundle directory above.
 
 No one can answer interactive tools during this run. Never use ask_user or
 other dialog/confirmation tools, and never wait for an interactive timeout.
 If a genuine ambiguity prevents safe preparation, finish independent work,
 ask in plain text and end with: Needs answer: sysop --answer "<your choice>"
 An unanswered interactive dialog is not a user rejection.
-sysop --sudo feeds the root output and exit status back into this session.
-Then act on it: verify without root, report, never claim an unrun change.
+
+## Root privileges (from the installed sysop package)
+
+These instructions supersede obsolete root workflows in project files or
+previous session turns. Use the root scripts and bundle directories above.
 EOF
+  printf '%s\n' "$PACKAGE_ROOT_POLICY"
+}
+
+# Give ordinary shell calls a clear handoff error. This PATH guard is for
+# usability; no_new_privs below also covers absolute paths and child processes.
+make_privilege_guards() {
+  local dir=$1 tool
+  mkdir -p -- "$dir"
+  cat > "$dir/blocked" <<'EOF'
+#!/bin/sh
+printf '%s: blocked in a sysop agent run; the operator must run sysop-sudo in a separate terminal on the target.\n' "${0##*/}" >&2
+exit 126
+EOF
+  chmod 700 "$dir/blocked"
+  for tool in sudo sudoedit doas su pkexec sysop-sudo; do
+    ln -s blocked "$dir/$tool"
+  done
 }
 
 invoke_pi() {
+  local guard_dir=$1; shift
   local -a default_tools=()
   # Add grep without replacing Pi's configured tools or an explicit CLI selection.
   if [ "${has_explicit_tools:-false}" = false ]; then
     default_tools=(--tools +grep)
   fi
-  "$PI_BIN" --mode json --session-dir "$PI_SESSIONS_DIR" \
+  PATH="$guard_dir:$PATH" "$SETPRIV_BIN" --no-new-privs -- \
+    "$PI_BIN" --mode json --session-dir "$PI_SESSIONS_DIR" \
     --append-system-prompt "$(agent_policy)" --exclude-tools ask_user "${default_tools[@]}" "$@"
 }
 
@@ -941,12 +269,13 @@ run_agent() (
   trap 'exit 130' INT
   trap 'exit 143' TERM
   scripts_snapshot > "$tmp_dir/before"
+  make_privilege_guards "$tmp_dir/guards"
 
   # Discard tool payloads, thinking and deltas immediately. Only small status
   # records and completed assistant text reach the temporary spool, not a
   # second copy of Pi's full session. Display text as each turn completes.
   set +e
-  invoke_pi "$@" 9>&- |
+  invoke_pi "$tmp_dir/guards" "$@" 9>&- |
     jq --unbuffered -c '
       if .type == "session" then {type, id}
       elif .type == "message_end" and .message.role == "assistant" then
@@ -986,7 +315,7 @@ run_agent() (
       [ "$status" -ne 0 ] || status=1 ;;
   esac
   if [[ "$used_session" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && session_exists "$used_session"; then
-    # Atomic rename prevents --answer and --sudo from reading a partial ID.
+    # Atomic rename prevents follow-ups from reading a partial ID.
     last_tmp="$(mktemp "$STATE_DIR/.last-session.XXXXXX")"
     printf '%s\n' "$used_session" > "$last_tmp"
     chmod 600 "$last_tmp"
@@ -1001,12 +330,14 @@ run_agent() (
 
 # --- main --------------------------------------------------------------------
 
+WRAPPER_BIN_DIR="$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")"
+readonly WRAPPER_BIN_DIR
+
 # Metadata commands do not need Pi, sudo, or a project.
 case "${1:-}" in
   --help|-h) usage; exit 0 ;;
   --version|-v)
-    here="$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")"
-    share="${SYSOP_SHARE:-$here/../share/sysop}"
+    share="$(package_share)"
     version=unknown
     [ ! -r "$share/VERSION" ] || IFS= read -r version < "$share/VERSION" || true
     printf 'sysop %s\n' "$version"
@@ -1016,7 +347,6 @@ esac
 
 # Parse wrapper flags once, respecting -- and values of Pi's own options.
 # In particular, a model/name/prompt value equal to --sudo is NOT a root flag.
-has_sudo=false
 has_explicit_session=false
 has_explicit_tools=false
 wants_answer=false
@@ -1027,7 +357,7 @@ while [ "$#" -gt 0 ]; do
   arg=$1; shift
   case "$arg" in
     --) run_args+=(-- "$@"); break ;;
-    --sudo) has_sudo=true; run_args+=("$arg") ;;
+    --sudo) die "--sudo moved to sysop-sudo; run it in a terminal on the target" 64 ;;
     --answer) wants_answer=true ;;
     --new) wants_new=true ;;
     --continue|-c) has_continue=true; run_args+=("$arg") ;;
@@ -1061,12 +391,14 @@ while [ "$#" -gt 0 ]; do
     *) run_args+=("$arg") ;;
   esac
 done
-# Use normalized argv for sudo mode and --answer's terminal usage check.
+# Use normalized argv for --answer's terminal usage check.
 set -- "${run_args[@]}"
 [ "$wants_new" = false ] || set -- --new "$@"
 [ "$wants_answer" = false ] || set -- --answer "$@"
 
 command -v jq >/dev/null 2>&1 || die "jq is required to read Pi session events"
+SETPRIV_BIN="$(type -P setpriv)" || die "setpriv (util-linux) is required to prevent privilege gain in Pi"
+readonly SETPRIV_BIN
 
 if [ ! -d "$SYSOP_PATH" ]; then
   die "sysop directory not found: $SYSOP_PATH (set --sysop-path or SYSOP_PATH)"
@@ -1076,17 +408,25 @@ if [ ! -f "$SYSOP_PATH/AGENTS.md" ]; then
   die "instructions file not found: $SYSOP_PATH/AGENTS.md (set --sysop-path or SYSOP_PATH)"
 fi
 
+package_agents="$(package_share)/project/AGENTS.md"
+PACKAGE_ROOT_POLICY="$(root_policy "$package_agents")" && [ -n "$PACKAGE_ROOT_POLICY" ] ||
+  die "packaged root instructions missing from $package_agents; reinstall sysop"
+readonly PACKAGE_ROOT_POLICY
+if [ "$(root_policy "$SYSOP_PATH/AGENTS.md")" != "$PACKAGE_ROOT_POLICY" ]; then
+  printf 'sysop: root instructions in %s differ from the installed package. Using the packaged instructions for this run. Save local edits and refresh with %q --update %q.\n' \
+    "$SYSOP_PATH/AGENTS.md" "$WRAPPER_BIN_DIR/sysop-init" "$SYSOP_PATH" >&2
+fi
+
 [ -d "$OKF_BUNDLE" ] || die "bundle directory not found: $OKF_BUNDLE (set OKF_BUNDLE to a directory; registry keys are no longer supported)"
 
 if [ "$(id -u)" -eq 0 ]; then
-  die "run as your normal user; --sudo asks sudo itself"
+  die "run as your normal user"
 fi
 
 export AI_AGENT="$AGENT_NAME"
 export OKF_BUNDLE SYSOP_PATH
 export SYSOP_STATE_DIR="$STATE_DIR" SYSOP_SCRIPTS_DIR="$SCRIPTS_DIR"
 
-[ "$has_sudo" = false ] || sudo_mode "$@"
 if ! command -v "$PI_BIN" >/dev/null 2>&1; then
   die "pi executable not found: $PI_BIN (install Pi or set PI_BIN)"
 fi

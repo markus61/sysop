@@ -17,8 +17,9 @@ It gives every machine the same workflow:
   has an `.undo`, commits `/etc` with etckeeper, and is documented as a
   `type: Resolution` concept in the bundle that records each run.
 - **`sysop`**, a wrapper that runs the agent non-interactively, relays answers
-  (`--answer`), and runs a script as root only after approval in an interactive
-  Pi session (`--sudo`, `--sudo --undo`), with a ledger and logs.
+  (`--answer`), and never runs privileged commands.
+- **`sysop-sudo`**, a standalone Python runner with terminal confirmation,
+  sudo, undo, a ledger, and logs on the execution host. It does not need Pi.
 
 The package holds only what is the same on every machine. It contains no
 findings, no resolutions and no scripts: those come from the machine they
@@ -27,31 +28,52 @@ belong to, and an agent writes them in that machine's project.
 ## Quick start
 
     make doctor                      # which tools and skill scripts are missing
-    make install                     # sysop, sysop-init and kb into ~/.local
+    sudo make install                # sysop, sysop-sudo, sysop-init and kb into /usr/local/bin
     sysop-init                       # project in ~/src/localhost
     cd ~/src/localhost && make check
     sysop "Follow INIT.md and document this machine"
+
+For an existing project, **save your local changes, then run**
+`/usr/local/bin/sysop-init --update /path/to/project` as the project owner
+(not with sudo). Review the diff, run `make check` in that project, and start
+with `sysop --new`. The package does not update projects during installation.
+Templates live in `/usr/local/share/sysop-package`, not in the default project
+`/usr/local/share/sysop`. The `.deb` installs in `/usr/bin`; use the source
+install above for `/usr/local/bin`.
 
 Before initializing a project, install Python 3.9+ with PyYAML and the
 `okf-generate` and `okf-consume` skills. Bundle validation runs
 `python3 "$HOME/.agents/skills/okf-generate/scripts/validate.py" <bundle-root>`.
 Set `OKF_VALIDATOR` if the script lives elsewhere. Discovery uses
 `$HOME/.agents/skills/okf-consume/scripts/scan.py` (override with `OKF_SCANNER`).
-Use `kb scan --grep "<text>"`, inspect relevant indexes, then `kb read <path>`.
+Pi reads bundle Markdown directly and uses `kb scan --grep "<text>"` when it
+needs to discover files. Sysop points the agent at the `kb` next to the resolved
+wrapper, so stale PATH entries do not take precedence. For manual shell use,
+`kb index` and `kb read <path>` are still available. If `kb scan` only prints
+usage, run `type -a kb` to check for an older installation shadowing the new one.
 There is no ranked/budgeted search, link expansion or bundle registry; old search
 commands fail with migration guidance. `kb scan --json` exposes `.concepts[]`,
 not the former search `.sources[]`. `OKF_BUNDLE` must be a directory; standalone
 `kb` defaults to `$SYSOP_PATH/bundle` if set, otherwise `./bundle`.
 
 Before the last command, configure Pi and its credentials for your own account.
-Pi runs as the calling user, including root-result follow-ups; the wrapper never
+Pi runs as the calling user; the wrapper never
 switches to a `sysop` account. No agent server or dedicated account is required.
 Pi must be on your `PATH`, or set `PI_BIN` to an accessible absolute path.
 For a clear root-change request, the agent prepares the script, undo and
-resolution first. It assesses the risk before asking for approval in interactive
-Pi; a non-interactive `sysop` agent hands the prepared step over instead.
-The non-interactive wrapper disables `ask_user`. The rules in `AGENTS.md` are
-agent instructions, not a permission sandbox.
+resolution first, then names the target and hands off a `sysop-sudo` command
+with a risk assessment.
+Every wrapper run uses the installed template's `AGENTS.md` root section and
+warns if the project's copy differs. It never rewrites the project on launch.
+Run `sysop-init --update` after saving local changes so direct Pi sessions also
+see the current rules.
+
+The non-interactive wrapper disables `ask_user` and intercepts ordinary calls
+to `sudo`, `sudoedit`, `doas`, `su`, `pkexec` and `sysop-sudo` in the agent's
+`PATH`. It starts Pi with `setpriv --no-new-privs` (util-linux), so Pi and its
+children cannot gain privileges through setuid or file capabilities even if
+they use absolute paths. This is not a full sandbox: it does not restrict
+privileges your account already has or access to privileged services.
 New agent state is private to your account.
 
 Details, requirements, system-wide and `.deb` installs, update and uninstall:
@@ -62,7 +84,8 @@ Details, requirements, system-wide and `.deb` installs, update and uninstall:
 
 | Path | Content |
 |------|---------|
-| `bin/sysop` | The wrapper. Settings by environment: `SYSOP_PATH` (or `--sysop-path`), `OKF_BUNDLE`, `SYSOP_STATE_DIR`, `SYSOP_SCRIPTS_DIR`, `PI_BIN`, `SUDO_BIN`, `SYSOP_ETC_DIR`. |
+| `bin/sysop` | The wrapper. Settings by environment: `SYSOP_PATH` (or `--sysop-path`), `OKF_BUNDLE`, `SYSOP_STATE_DIR`, `SYSOP_SCRIPTS_DIR`, `PI_BIN`. |
+| `bin/sysop-sudo` | Target-side runner. Shares the project and state settings above; accepts `SUDO_BIN` and `SYSOP_ETC_DIR` for fixtures. |
 | `bin/sysop-init` | Creates and updates a project (`--update`, `--no-register`, `--no-git`). |
 | `bin/kb` | The bundle reader and checker, installed system-wide next to `sysop`. |
 | `share/sysop/project/` | `AGENTS.md`, `INIT.md`, `Makefile`, the pre-commit hook, `scripts/README.md`. |
@@ -73,46 +96,50 @@ Details, requirements, system-wide and `.deb` installs, update and uninstall:
 
 ## Portability
 
-Written and tested on Ubuntu 26.04 only. Nothing was run on Debian 11 to 13 or
-Ubuntu 20.04 to 24.04. Pi follows the root rules in `AGENTS.md`; the wrapper
-requires one signed approval per privileged run and runs the reviewed Git snapshot.
-No service unit is shipped. See the
-install guide's migration section for retiring previously installed tooling.
+No service unit is shipped. `sysop-sudo` needs Python 3.9+, Git, Bash, and
+sudo; it does not depend on Pi or model credentials.
 
-## Approve root scripts from pi-gui
+## Run a root script
 
-1. Install the updated sysop on each execution host, including the local host if
-   you run local scripts. Put the script, undo and resolution in that host's
-   machine project. The tool does not sync files.
-2. Load the trusted `share/sysop/pi/sysop-approval.ts` extension in **local** Pi
-   (for example, copy it into `~/.pi/agent/extensions/` and reload or restart
-   pi-gui). `make install` ships the file in `$PREFIX/share/sysop/pi/` but does
-   not enable it. Start pi-gui with `SYSOP_APPROVAL_KEY` set to the absolute
-   path of a dedicated SSH signing key, or its `.pub` file if the key can sign
-   via your local SSH agent. Prefer a key that requires operator presence or
-   confirmation; do not share the private key with target hosts.
-3. As an administrator, put the public key in `/etc/sysop/approvers` on each
-   target, including local targets. The root-owned OpenSSH allowed-signers file
-   has a line of the form `sysop-approver namespaces="sysop-approval-v1" ssh-ed25519 AAAA…`
-   (replace the key type and body with the real public key). Ensure neither
-   the file nor its directory is writable by the execution account.
-4. In the local session, ask Pi to use `sysop_approval` with the SSH alias or
-   `user@alias` (or `local`), the absolute canonical project path, the explicit
-   script name, and a risk assessment. For undo ask it to propose the last
-   recorded undo. Already trust the target's SSH host key; the tool won't
-   accept unknown keys. Read the full snapshot at the private local file path
-   shown in the confirmation dialog, then approve or cancel.
+Run as your normal user in a terminal **on the execution host**, including for
+local runs. Over SSH, open an interactive session or specify `ssh -t`:
 
-Every apply and undo requires a new approval on a live channel. `--sudo --list`
-remains standalone. Results go back to the approving session; the execution
-host also keeps its usual ledger and log. No remote Pi is required. The review
-is limited to inspectable UTF-8 snapshot files and a 256 KiB approval request.
+```sh
+sysop-sudo --sysop-path ~/src/localhost fix-network.sh
+sysop-sudo --sysop-path ~/src/localhost --undo
+sysop-sudo --sysop-path ~/src/localhost --list
+ssh -t server-01 'sysop-sudo --sysop-path "$HOME/src/localhost" fix-network.sh'
+```
 
-**Sudo is separate:** the execution host runs `sudo -n`. If its policy requires
-an interactive password or TTY, the run fails; the tool never collects a sudo
-password. Do not grant blanket passwordless Bash access to make this work.
-The gate protects the trusted sysop workflow, not other sudo commands or against
-arbitrary same-account code with access to the approval key.
+Apply and undo show the machine, action, script name, current apply count,
+and route availability—not the script contents. Review the script separately.
+Confirm with `y` or `yes`; the default is no. Sudo may ask for authentication
+separately. `--non-interactive` only adds `sudo -n`; it does not skip terminal
+confirmation. With no script name, the runner picks the newest eligible script
+owned by you. `--list` needs no confirmation. The old `sysop --sudo` command
+now prints migration guidance; the signed approval extension is retired.
+
+Output and exit status go into the target's private state directory (default
+`~/.local/state/sysop`). An apply that starts counts even if the script fails;
+a sudo denial does not count. Undo uses the applied commit on its first attempt.
+
+### Pi result route (target-side interface)
+
+`sysop-sudo` looks up the literal `SESSION_ID` in the pinned script using the
+canonical target project path. Install a version-1 JSON registry at
+`~/.sysop/pi-session` on the execution host (directory mode `0700`, file mode
+`0600`, both owned by the execution user). For example:
+
+```json
+{"version":1,"projects":{"/srv/machine-project":{"pi-session-id":"route-id"}}}
+```
+
+A matching route is **available** even if Pi is offline. The runner atomically
+queues one private `~/.sysop/outbox/<run-id>.json` event with the session and
+route IDs, exit status, target log path, and an output excerpt. For undo it
+uses the original apply's session. Without a valid route the result stays in
+the target log. This is the target-side interface only: local and SSH collection
+and delivery into Pi are separate from the runner and are not yet wired up.
 
 ## Pi usage
 
@@ -136,7 +163,7 @@ successful automatic retries remain successful.
 One agent run per state directory is allowed, protecting script attribution.
 Session pointers are updated atomically. `--new` cannot be combined with
 session selection; `--mode`, `--session-dir`, `--no-session`, `--resume` and
-`--export` are rejected. `--help`, `--version` and `--sudo --list` do not need Pi.
+`--export` are rejected. `--help`, `--version` and `sysop-sudo --list` do not need Pi.
 
 Sysop enables Pi's built-in `grep` by default without changing user settings.
 Explicit `--tools`, `--no-tools` and `--no-builtin-tools` selections still take

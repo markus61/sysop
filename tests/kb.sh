@@ -39,7 +39,7 @@ reject 'inside the bundle' kb read escape.md
 reject 'registry keys' env OKF_BUNDLE=not-a-directory kb index
 reject 'registry keys' env OKF_BUNDLE=not-a-directory PI_BIN=/bin/true sysop "test"
 # sysop must normalize a relative directory before changing cwd.
-(cd "$SYSOP_PATH" && OKF_BUNDLE=bundle sysop --sudo --list) >/dev/null
+(cd "$SYSOP_PATH" && OKF_BUNDLE=bundle sysop-sudo --list) >/dev/null
 
 # Direct reads/checks work without either skill script.
 OKF_SCANNER="$tmp/missing" kb index >/dev/null

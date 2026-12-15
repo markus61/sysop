@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+if [ "${1:-}" = configure ]; then
+    printf '%s\n' \
+        'New sysop project? Run /usr/bin/sysop-init ~/src/localhost as its owner.' \
+        'Existing sysop project? Save local changes, then run /usr/bin/sysop-init --update /path/to/project as its owner (not with sudo).'
+fi

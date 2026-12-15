@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Exercise the terminal protocol and the Git/ledger/outbox path without sudo."""
+import errno
+import fcntl
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import shlex
+import subprocess as sp
+import sys
+import tempfile
+import time
+
+RUNNER = Path(__file__).resolve().parents[1] / "bin/sysop-sudo"
+# In root CI, bypass only the normal-user precondition inside this fixture.
+CLI = [str(RUNNER)] if os.getuid() else [sys.executable, "-c",
+    "import runpy, os, sys; os.geteuid = lambda: 1000; sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')", str(RUNNER)]
+
+
+def terminal(env, args=(), answer=b"yes\n", before=None, prefix=()):
+    command = list(prefix) + CLI + list(args)
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvpe(command[0], command, env)
+    data = b""
+    sent = False
+    try:
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if not select.select([fd], [], [], max(0, deadline - time.monotonic()))[0]:
+                break
+            try:
+                chunk = os.read(fd, 8192)
+            except OSError as exc:
+                if exc.errno != errno.EIO:
+                    raise
+                chunk = b""
+            if not chunk:
+                _, status = os.waitpid(pid, 0)
+                pid = None
+                return os.waitstatus_to_exitcode(status), data.decode(errors="replace")
+            data += chunk
+            if not sent and b"[y/N] " in data:
+                if before:
+                    before()
+                os.write(fd, answer)
+                sent = True
+        raise AssertionError(f"terminal timed out: {data!r}")
+    finally:
+        os.close(fd)
+        if pid:
+            os.kill(pid, 9)
+            os.waitpid(pid, 0)
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    base = Path(tmp)
+    home = base / "home"
+    home.mkdir()
+    project = base / "project with spaces"
+    scripts = project / "scripts"
+    scripts.mkdir(parents=True)
+    resolution = project / "bundle/resolutions/demo.md"
+    resolution.parent.mkdir(parents=True)
+    state = base / "state"
+    fixture_sudo = base / "fake-sudo"
+    calls = base / "calls"
+    etc = base / "etc"
+    etc.mkdir()
+    fixture_sudo.write_text(f'''#!/usr/bin/env bash
+set -eu
+printf '%s\\n' "$1" >> {shlex.quote(str(calls))}
+[[ ${{DENY_SUDO:-}} != 1 ]] || exit 1
+if [[ $1 == -n ]]; then shift; fi
+[[ $1 == -- && $2 == /bin/bash && $3 == -c ]] || exit 99
+# Run only our fixture scripts, as the test user.
+runner=$(printf '%s\\n' "$4" | grep -v 'EUID')
+exec "$2" -c "$runner" "${{@:5}}"
+''')
+    fixture_sudo.chmod(0o755)
+    env = dict(os.environ, HOME=str(home), SYSOP_PATH=str(project), SYSOP_STATE_DIR=str(state),
+               SYSOP_ETC_DIR=str(etc), SUDO_BIN=str(fixture_sudo), PI_BIN="nonexistent-pi",
+               OKF_BUNDLE=str(project / "bundle"), SYSOP_SCRIPTS_DIR=str(scripts),
+               GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.net",
+               GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.net")
+
+    def git(*args):
+        return sp.check_output(["git", "-C", str(project), *args], env=env, text=True)
+
+    git("init", "-q")
+    git("commit", "--allow-empty", "-qm", "init")
+    head = git("rev-parse", "HEAD")
+    main = scripts / "demo"
+    undo = scripts / "demo.undo"
+    main.write_text("#!/bin/bash\nSESSION_ID=pi-one\necho UNIQUE-SCRIPT-TEXT\nexit 3\n")
+    undo.write_text("#!/bin/bash\nSESSION_ID=other-session\necho ORIGINAL-UNDO\n")
+    resolution.write_text("---\ntype: Resolution\nruns: 0\n---\n")
+    routes = home / ".sysop"
+    routes.mkdir(mode=0o700)
+    config = routes / "pi-session"
+    config.write_text(json.dumps({"version": 1, "projects": {str(project): {"pi-one": "route-123"}}}))
+    config.chmod(0o600)
+    listed = sp.check_output(CLI + ["--list"], env=env, text=True)
+    assert "demo  [undo: demo.undo]" in listed, listed
+    no_tty = sp.run(CLI + ["demo"], input="yes\n", env=env, text=True, capture_output=True)
+    assert no_tty.returncode and "requires terminal" in no_tty.stderr and not calls.exists(), no_tty
+    status, summary = terminal(env, ("demo",), prefix=("setpriv", "--no-new-privs", "--"))
+    assert status and "privilege gain is disabled" in summary and "[y/N]" not in summary, summary
+    assert git("rev-parse", "HEAD") == head and not calls.exists()
+    status, summary = terminal(env, answer=b"\n")
+    assert status and "declined" in summary and "Pi route:   available" in summary, summary
+    assert "Run count:  0" in summary and "UNIQUE-SCRIPT-TEXT" not in summary, summary
+    assert git("rev-parse", "HEAD") == head and not git("diff", "--cached", "--name-only")
+    assert "runs: 0" in resolution.read_text() and not calls.exists()
+    (project / "unrelated").write_text("leave staged\n")
+    git("add", "unrelated")
+
+    def change_after_pinning():
+        assert not calls.exists()
+        main.write_text("#!/bin/bash\necho NOT-THE-PINNED-SCRIPT\n")
+
+    status, summary = terminal(env, ("demo", "--non-interactive"), before=change_after_pinning)
+    assert status == 3 and "result queued" in summary and "UNIQUE-SCRIPT-TEXT" not in summary, (status, summary)
+    assert "Machine:" in summary and "Script:     demo" in summary and "Run count:  0" in summary, summary
+    assert calls.read_text() == "-n\n" and "runs: 1" in resolution.read_text()
+    assert git("diff", "--cached", "--name-only") == "unrelated\n"
+    events = routes / "outbox"
+    event = json.loads(next(events.glob("*.json")).read_text())
+    assert event["session_id"] == "pi-one" and event["route_id"] == "route-123"
+    assert event["started"] and event["exit_status"] == 3 and event["run_count"] == 1, event
+    assert "UNIQUE-SCRIPT-TEXT" in event["output"] and "NOT-THE-PINNED-SCRIPT" not in event["output"], event
+    undo.write_text("#!/bin/bash\necho NOT-THE-APPLIED-UNDO\n")
+    status, summary = terminal(env, ("--undo",))
+    assert status == 0 and "Run count:  1" in summary and "Script:     demo.undo" in summary, summary
+    event = next(e for p in events.glob("*.json") if (e := json.loads(p.read_text()))["action"] == "undo")
+    assert event["session_id"] == "pi-one" and "ORIGINAL-UNDO" in event["output"], event
+    assert "NOT-THE-APPLIED-UNDO" not in event["output"] and "runs: 1" in resolution.read_text()
+    config.unlink()
+    status, summary = terminal(dict(env, DENY_SUDO="1"), ("demo",))
+    assert status and "Pi route:   unavailable" in summary and "no run counted" in summary, summary
+    assert "runs: 1" in resolution.read_text() and len(list(events.glob("*.json"))) == 2
+    assert len((state / "applied.tsv").read_text().splitlines()) == 2
+    config.write_text('{"version":1,"version":1,"projects":{}}')
+    config.chmod(0o600)
+    status, summary = terminal(env, ("demo",))
+    assert status == 0 and "Pi route:   unavailable" in summary and "local log" in summary, summary
+    assert "runs: 2" in resolution.read_text() and len(list(events.glob("*.json"))) == 2
+    with (state / "sudo.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        status, summary = terminal(env, ("demo",))
+        assert status and "another privileged run is active" in summary and "[y/N]" not in summary, summary
+
+print("sysop-sudo terminal tests passed")

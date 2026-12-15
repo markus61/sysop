@@ -71,7 +71,7 @@ check "CLAUDE.md links to AGENTS.md" test "$(readlink "$project/CLAUDE.md")" = A
 check "initial commit exists" bash -c "git -C '$project' log --oneline | grep -q ."
 check "hooks path is set" test "$(git -C "$project" config core.hooksPath)" = .githooks
 check "no unreplaced @PLACEHOLDER@ in the project" bash -c "! grep -rI -E '@(SCRIPTS_DIR|SYSOP_BIN|VERSION|DATE|STAMP)@' '$project' --exclude-dir=.git"
-check "agent rules forbid unreviewed privilege escalation" bash -c "grep -q 'An agent never invokes' '$project/AGENTS.md' && grep -q 'signed approval' '$project/AGENTS.md'"
+check "agent rules reserve execution and confirmation for the operator" bash -c "grep -q 'An agent never invokes.*sysop-sudo' '$project/AGENTS.md' && grep -q 'confirms there' '$project/AGENTS.md'"
 check "project registered for sysop" test "$(head -n 1 "$XDG_CONFIG_HOME/sysop/project")" = "$project"
 
 check "new bundle declares OKF 0.3" grep -qx 'okf_version: "0.3"' "$project/bundle/index.md"
@@ -97,13 +97,22 @@ check "second run creates nothing" grep -q ' 0 created, 0 refreshed' "$tmp/again
 check "second run leaves git clean" test -z "$(git -C "$project" status --porcelain)"
 echo "local edit" >> "$project/AGENTS.md"
 echo "local edit" >> "$project/bundle/index.md"
-echo "local edit" >> "$project/bundle/documentation/index.md"
+sed -i '/(deprecations\/)/d; s@^\* \[sysop\](sysop\.md).*@* [sysop](sysop.md) - Legacy handoff: sysop --sudo.@' "$project/bundle/documentation/index.md"
+printf '\n%s\n' 'local edit' '* [Local machine](../localhost.md) - Keep this link.' >> "$project/bundle/documentation/index.md"
+sed -i 's@^\* \[sysop\](sysop\.md).*@* [sysop](sysop.md) - Legacy approval: sysop --sudo.@' "$project/bundle/agents/index.md"
 echo "local edit" >> "$project/bundle/documentation/deprecations/index.md"
 echo "local edit" >> "$project/bundle/documentation/deprecations/okn.md"
 rm "$project/bundle/documentation/deprecations/opencode.md"
 "$root/bin/sysop-init" --update "$project" >"$tmp/update.log" 2>&1
 check "--update restores managed files" bash -c "! grep -q 'local edit' '$project/AGENTS.md'"
 check "--update keeps seeded bundle files" bash -c "grep -q 'local edit' '$project/bundle/index.md' && grep -q 'local edit' '$project/bundle/documentation/index.md'"
+check "--update refreshes shipped index links and keeps local entries" bash -c '
+    grep -Fq "* [Local machine](../localhost.md)" "$1/documentation/index.md" &&
+    grep -Fq "(deprecations/)" "$1/documentation/index.md" &&
+    grep -Fq "with sysop-sudo" "$1/documentation/index.md" &&
+    grep -Fq "non-interactive Pi runs" "$1/agents/index.md" &&
+    ! grep -Fq "sysop --sudo" "$1/documentation/index.md" "$1/agents/index.md"
+' _ "$project/bundle"
 
 check "--update restores shipped deprecations and preserves their index" bash -c '
     test -f "$1/documentation/deprecations/opencode.md" &&
@@ -116,20 +125,26 @@ check "--version" bash -c "'$root/bin/sysop' --version | grep -q '^sysop '"
 printf '#!/usr/bin/env bash\n# sysop: read-only\necho hi\n' > "$project/scripts/demo-scan"
 printf '#!/usr/bin/env bash\necho change\n' > "$project/scripts/demo-fix"
 printf '#!/usr/bin/env bash\necho undo\n' > "$project/scripts/demo-fix.undo"
-list="$(PI_BIN=/bin/true SYSOP_PATH="$project" "$root/bin/sysop" --sudo --list 2>&1 || true)"
-check "--sudo --list shows undo and read-only status" bash -c "grep -q 'demo-fix  \[undo: demo-fix.undo' <<<'$list' && grep -q 'demo-scan  \[read-only' <<<'$list'"
+list="$(PI_BIN=/bin/true SYSOP_PATH="$project" "$root/bin/sysop-sudo" --list 2>&1 || true)"
+check "sysop-sudo --list shows undo and read-only status" bash -c "grep -q 'demo-fix  \[undo: demo-fix.undo' <<<'$list' && grep -q 'demo-scan  \[read-only' <<<'$list'"
 
 echo "Pi session integration"
 check "Pi wrapper sessions and failures" bash "$root/tests/pi-wrapper.sh"
+check "sysop-sudo terminal workflow" python3 "$root/tests/sysop-sudo.py"
 
 echo "install and uninstall"
 # Simulate an older installed payload: remove retired assets on upgrade.
-mkdir -p "$tmp/prefix/share/sysop/"{systemd,project,bundle/agents}
+mkdir -p "$tmp/prefix/share/sysop/"{systemd,project,bundle/agents,pi}
 touch "$tmp/prefix/share/sysop/systemd/sysop-opencode.service" \
       "$tmp/prefix/share/sysop/project/opencode.jsonc.in" \
-      "$tmp/prefix/share/sysop/bundle/agents/opencode.md"
-make -C "$root" install PREFIX="$tmp/prefix" >/dev/null
+      "$tmp/prefix/share/sysop/bundle/agents/opencode.md" \
+      "$tmp/prefix/share/sysop/pi/sysop-approval.ts"
+make -C "$root" install PREFIX="$tmp/prefix" >"$tmp/install.log"
+check "install requests an owner-run project update" grep -Fq 'sysop-init" --update' "$tmp/install.log"
+check "Debian configure requests an owner-run project update" bash -o pipefail -c 'sh "$1" configure | grep -F "/usr/bin/sysop-init --update"' _ "$root/packaging/postinst"
 check "install puts kb in place" test -x "$tmp/prefix/bin/kb"
+check "install puts sysop-sudo in place" test -x "$tmp/prefix/bin/sysop-sudo"
+check "install removes the retired Pi approval extension" test ! -e "$tmp/prefix/share/sysop/pi/sysop-approval.ts"
 check "install removes retired OpenCode payloads and empty service directory" bash -c '
     test ! -e "$1/systemd" &&
     test ! -e "$1/project/opencode.jsonc.in" &&
@@ -139,7 +154,22 @@ check "install removes retired OpenCode payloads and empty service directory" ba
 check "installed sysop-init finds its data" bash -c "'$tmp/prefix/bin/sysop-init' --update '$project' >/dev/null 2>&1"
 check "installed sysop reports its version" bash -c "'$tmp/prefix/bin/sysop' --version | grep -q '^sysop [0-9]'"
 make -C "$root" uninstall PREFIX="$tmp/prefix" >/dev/null
-check "uninstall removes everything" test ! -e "$tmp/prefix/bin/sysop" -a ! -e "$tmp/prefix/bin/kb" -a ! -e "$tmp/prefix/share/sysop"
+check "uninstall removes everything" test ! -e "$tmp/prefix/bin/sysop" -a ! -e "$tmp/prefix/bin/sysop-sudo" -a ! -e "$tmp/prefix/bin/kb" -a ! -e "$tmp/prefix/share/sysop"
+
+# A default /usr/local installation must not overwrite the default machine project.
+local_prefix="$tmp/staging/usr/local"
+mkdir -p "$local_prefix/share/sysop" "$local_prefix/bin"
+printf '%s\n' 'local machine' >"$local_prefix/share/sysop/AGENTS.md"
+printf '%s\n' 'legacy launcher' >"$tmp/legacy-sysop"
+ln -s "$tmp/legacy-sysop" "$local_prefix/bin/sysop"
+make -C "$root" install PREFIX=/usr/local DESTDIR="$tmp/staging" >/dev/null
+check "local install puts both commands in /usr/local/bin" test -x "$local_prefix/bin/sysop" -a -x "$local_prefix/bin/sysop-sudo"
+check "local install replaces a stale launcher symlink without touching its target" test ! -L "$local_prefix/bin/sysop" -a "$(<"$tmp/legacy-sysop")" = 'legacy launcher'
+check "local install has separate templates and machine files" test -f "$local_prefix/share/sysop-package/VERSION" -a "$(<"$local_prefix/share/sysop/AGENTS.md")" = 'local machine'
+check "local sysop loads its VERSION from the package payload" test "$("$local_prefix/bin/sysop" --version)" = "sysop $(<"$root/share/sysop/VERSION")"
+check "local sysop-init finds its templates" bash -c '"$1" --update --no-register --no-git "$2" >/dev/null' _ "$local_prefix/bin/sysop-init" "$project"
+make -C "$root" uninstall PREFIX=/usr/local DESTDIR="$tmp/staging" >/dev/null
+check "local uninstall preserves machine project" test -f "$local_prefix/share/sysop/AGENTS.md" -a ! -e "$local_prefix/share/sysop-package"
 
 check "nothing invokes legacy okn" test ! -e "$OKN_CALL_LOG"
 

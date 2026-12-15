@@ -12,14 +12,16 @@
 #   AGENTS.md, INIT.md, Makefile, .githooks/, bundle/agents/sysop.md,
 #   bundle/documentation/install.md,
 #   bundle/documentation/sysop.md, bundle/documentation/kb.md,
-#   bundle/documentation/okn.md and the shipped deprecation records (not indexes).
-# kb is not copied: the package installs it system-wide (make install).
-# Everything else is seeded once and never overwritten (it holds this machine's
-# facts): the rest of the bundle and scripts/.
+#   bundle/documentation/okn.md and the shipped deprecation records.
+# --update also refreshes shipped links in the agents and documentation indexes.
+# kb is installed with sysop, not copied into the project.
+# Other bundle files and scripts/ are seeded once and never overwritten.
 set -euo pipefail
 
 here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
-share="${SYSOP_SHARE:-$here/../share/sysop}"
+share="$here/../share/sysop-package"
+[[ -d $share ]] || share="$here/../share/sysop"
+share="${SYSOP_SHARE:-$share}"
 [[ -d $share/project ]] || { echo "sysop-init: package data not found: $share" >&2; exit 1; }
 version="$(cat "$share/VERSION" 2>/dev/null || echo unknown)"
 
@@ -74,7 +76,11 @@ put() {
         refreshed=$((refreshed + 1)); echo "refreshed $dst"
     else
         differs=$((differs + 1))
-        echo "differs   $dst (kept; --update replaces it)"
+        if [[ $kind == managed ]]; then
+            echo "differs   $dst (kept; --update replaces it)"
+        else
+            echo "differs   $dst (kept; project-owned)"
+        fi
     fi
     rm -f "$new"
 }
@@ -93,11 +99,56 @@ chmod +x "$target/.githooks/pre-commit"
 while IFS= read -r -d '' file; do
     rel="${file#"$share/bundle/"}"
     case "$rel" in
+        agents/index.md|documentation/index.md)
+            if [[ $update == true && -f $target/bundle/$rel && ! -L $target/bundle/$rel ]]; then continue; fi
+            kind=seed ;;
         agents/sysop.md|documentation/install.md|documentation/sysop.md|documentation/kb.md|documentation/okn.md|documentation/deprecations/opencode.md|documentation/deprecations/okn.md) kind=managed ;;
         *) kind=seed ;;
     esac
     put "$file" "$target/bundle/$rel" "$kind"
 done < <(find "$share/bundle" -type f -print0 | sort -z)
+
+# Refresh the shipped bullets by their link target without replacing the
+# surrounding project text or removing local links.
+refresh_index_links() {
+    local src=$1 dst=$2 new
+    [[ -f $dst && ! -L $dst ]] || return 0
+    new="$(mktemp)"
+    awk '
+        function target(line) {
+            if (match(line, /^[*-] \[[^]]+\]\([^)]+\)/)) {
+                line = substr(line, 1, RLENGTH)
+                sub(/^[*-] \[[^]]+\]\(/, "", line)
+                sub(/\)$/, "", line)
+                sub(/^\.\//, "", line)
+                return line
+            }
+            return ""
+        }
+        FNR == NR {
+            key = target($0)
+            if (key != "") { entry[key] = $0; order[++n] = key }
+            next
+        }
+        { key = target($0) }
+        key in entry { if (!seen[key]++) print entry[key]; next }
+        { print }
+        END { for (i = 1; i <= n; i++) if (!(order[i] in seen)) print entry[order[i]] }
+    ' "$src" "$dst" > "$new"
+    if ! cmp -s "$new" "$dst"; then
+        install -m "$(stat -c %a "$dst")" "$new" "$dst"
+        refreshed=$((refreshed + 1)); echo "refreshed links in $dst"
+    else
+        kept=$((kept + 1))
+    fi
+    rm -f "$new"
+}
+
+if [[ $update == true ]]; then
+    for rel in agents/index.md documentation/index.md; do
+        refresh_index_links "$share/bundle/$rel" "$target/bundle/$rel"
+    done
+fi
 
 echo "== $created created, $refreshed refreshed, $kept unchanged, $differs differ"
 
@@ -126,7 +177,7 @@ if [[ $register == true && $update == false ]]; then
 fi
 
 missing=()
-for tool in git make jq kb python3; do
+for tool in git make jq kb python3 setpriv; do
     command -v -- "$tool" >/dev/null || missing+=("$tool")
 done
 if (( ${#missing[@]} )); then

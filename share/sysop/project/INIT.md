@@ -139,7 +139,7 @@ desktop, no GPU on a headless server). Fallbacks are in the right column.
 | Boot | `systemd-analyze`; `systemd-analyze blame \| head -15`; `systemd-analyze critical-chain \| head -20`; `bootctl status` (may need root); `ls /boot` | |
 | Services | `systemctl --failed --no-pager`; `systemctl list-unit-files --state=enabled --no-pager`; `systemctl list-timers --no-pager`; `systemctl --user --failed` | |
 | Packages (OS level) | `dpkg -l \| wc -l` or `rpm -qa \| wc -l` or `pacman -Q \| wc -l`; `apt-cache policy \| head`; `ls /etc/apt/sources.list.d` or `/etc/yum.repos.d`; `ubuntu-drivers devices` | `snap list`, `flatpak list` are applications: count only |
-| Users, privileges | `getent passwd "$(id -un)"`; `id`; `getent group sudo wheel adm`; `sudo -n true` (expected to fail); `command -v sudo sudo-rs doas`; `readlink -f /usr/bin/sudo` (which implementation is the default) | |
+| Users, privileges | `getent passwd "$(id -un)"`; `id`; `getent group sudo wheel adm`; `command -v sudo sudo-rs doas`; `readlink -f /usr/bin/sudo` (which implementation is the default) | |
 | Time, locale | `timedatectl`; `localectl`; `echo $LANG` | |
 | Security features | `mokutil --sb-state`; `ls /dev/tpm*`; `aa-status` or `getenforce` (may be root-only); `cat /sys/kernel/security/lsm`; `lscpu \| grep -i -E 'vulnerab\|virtualization'` | |
 | Virtualization support | `lscpu \| grep -i virtualization`; `ls /dev/kvm`; `systemd-detect-virt` | |
@@ -266,8 +266,8 @@ privileges") and `bundle/agents/sysop.md` describe:
   the run.
 
 Hand over with the rules of the agent file you are running under (for `sysop`:
-`Needs root: sysop --sudo`). Prepare its script concept in `bundle/resolutions/`
-with the script (`runs: 0`; sysop counts the runs). When the result comes back,
+`Needs root: sysop-sudo <script-name>`). Prepare its script concept in `bundle/resolutions/`
+with the script (`runs: 0`; `sysop-sudo` counts started applies). When the operator or a connector provides the logged result,
 read it and add the facts to the inventories. Do not wait for root
 before writing the rest: finish steps 3 and 4 first, mark the gaps as
 `not checked (needs root)`, and fill them in afterwards.

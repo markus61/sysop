@@ -3,15 +3,15 @@ Version: @VERSION@
 Section: admin
 Priority: optional
 Architecture: all
-Depends: git, jq, make, sudo, openssh-client, python3 (>= 3.9), python3-yaml
+Depends: git, jq, make, sudo, openssh-client, python3 (>= 3.9), python3-yaml, util-linux
 Recommends: etckeeper
 Maintainer: sysop maintainers <root@localhost>
 Description: system administration helper for an AI agent
  sysop-init creates a project with agent rules (AGENTS.md, INIT.md), an OKF
  documentation bundle and a repository of reviewed root scripts. sysop runs
- Pi as the calling user in that project and runs the reviewed scripts as
- root after signed approval from the interactive Pi backchannel, with undo
- scripts and a ledger.
+ Pi as the calling user. sysop-sudo runs scripts via sudo after terminal
+ confirmation on the execution host, with undo scripts, a ledger and a
+ result outbox. sysop-sudo does not require Pi or model credentials.
  .
  Install Pi separately and make pi available on the caller's PATH or set
  PI_BIN. Configure model credentials for the calling account. Bundle discovery

@@ -1,3 +1,24 @@
+sysop (0.2.7) unstable; urgency=medium
+
+  * Use the packaged AGENTS.md root policy for each agent run and warn when the
+    project copy differs. Block agent privilege commands and use no_new_privs.
+  * Read Markdown directly in Pi and use the matching kb for scans.
+  * Default source installs to /usr/local/bin, with templates separate from
+    the machine project. Prompt the owner to refresh managed documentation
+    after installation and refresh shipped index links without replacing local
+    entries. Keep the Debian package under /usr.
+
+ -- sysop maintainers <root@localhost>  Tue, 15 Dec 2026 18:35:54 +0100
+
+sysop (0.2.6) unstable; urgency=medium
+
+  * Split privileged execution into the standalone Python sysop-sudo command.
+  * Confirm each apply or undo on the execution host, with the same workflow
+    for local and SSH terminals. Retire the signed Pi approval extension.
+  * Preserve undo history and queue results for configured Pi session routes.
+
+ -- sysop maintainers <root@localhost>  Tue, 15 Dec 2026 18:13:17 +0100
+
 sysop (0.2.5) unstable; urgency=medium
 
   * Require a one-run signed Pi approval over a live backchannel for every
