@@ -4,7 +4,7 @@ title: sysop
 description: Run Pi locally with sysop and run pinned root scripts with sysop-sudo on the execution host.
 tags: [documentation, sysop, wrapper, pi, sudo, undo]
 status: stable
-generated: { by: "pi/gpt-6.2-sol", at: "2026-12-15T17:50:45Z" }
+generated: { by: "pi/gpt-6.2-sol", at: "2026-12-15T18:22:02Z" }
 sources:
   - id: script
     resource: file://@SYSOP_BIN@
@@ -12,6 +12,9 @@ sources:
   - id: runner
     resource: file://@SYSOP_BIN@-sudo
     title: sysop-sudo
+  - id: delivery
+    resource: file:share/sysop/pi/sysop-delivery.ts
+    title: Pi result delivery extension
 ---
 
 # Overview
@@ -133,12 +136,19 @@ A valid route queues an event in `~/.sysop/outbox/` with the unique run ID,
 session and route IDs, action, commit, exit status, target log path and a
 bounded excerpt. Undo uses the original apply's session. A missing route does
 not block the run and its result stays in the target log. A configured route
-does not mean Pi is online; collection and delivery from the outbox into Pi are
-not wired up by the target runner. If nothing delivers the result to your
-session, give the agent the target log path (if accessible) or a redacted
-summary with the exit status. To continue the last `sysop` session from a
-terminal, use `sysop --answer "<result>"` with the same project and state
-settings; use `--session` if that is not the last session.[^script][^runner]
+does not mean Pi is online. If a live Pi TUI or RPC session has the opt-in
+`sysop-delivery.ts` extension loaded, the runner attempts to send the result to
+it over a user-private socket. The extension adds it to the transcript and
+model context. Use SSH Unix-socket forwarding for remote targets. Only forward
+results from trusted targets and logs suitable for the model provider. A
+result stays in the outbox until Pi confirms persistence; retry with
+`sysop-sudo --deliver-pi-results` without rerunning the script.[^runner][^delivery]
+
+If nothing delivers the result to your session, give the agent the target log
+path (if accessible) or a redacted summary with the exit status. To continue the
+last one-shot `sysop` session from a terminal, use `sysop --answer "<result>"`
+with the same project and state settings; use `--session` if that is not the
+last session.[^script][^runner]
 
 # State (outside the bundle)
 
@@ -159,4 +169,5 @@ undo completed runs.[^script][^runner]
 [Agent sysop](../agents/sysop.md), [localhost](../localhost.md)
 
 [^script]: The sysop wrapper's Pi event processing, handoff policy, and caller-owned session state.
-[^runner]: The sysop-sudo terminal prompt, Git snapshot, sudo invocation, ledger and outbox implementation.
+[^runner]: The sysop-sudo terminal prompt, Git snapshot, sudo invocation, ledger, outbox and delivery client implementation.
+[^delivery]: The Pi extension in `share/sysop/pi/sysop-delivery.ts`, which receives results and injects them into the live session.

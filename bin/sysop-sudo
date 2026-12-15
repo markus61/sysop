@@ -15,12 +15,15 @@ import subprocess as sp
 import sys
 import tarfile
 import tempfile
+import time
 import uuid
 
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}\Z")
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,254}\Z")
 OID = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
 ROUTE_LIMIT = 65536
+DELIVERY_LIMIT = 131072
+DELIVERY_TIMEOUT = 2
 SESSION = re.compile(rb'''^SESSION_ID=(?:(['"])([A-Za-z0-9][A-Za-z0-9_.-]{0,254})\1|([A-Za-z0-9][A-Za-z0-9_.-]{0,254}))[ \t]*(?:#.*)?$''')
 ROOT_RUNNER = r'''
 set -u
@@ -233,6 +236,86 @@ def register_route(project, sid):
     finally:
         os.close(directory)
     return route
+
+
+def deliver_result(path):
+    """Remove an outbox event only after the live receiver confirms persistence."""
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise RunError("outbox event is not a private user-owned regular file")
+        data = file.read(DELIVERY_LIMIT + 1)
+    if len(data) > DELIVERY_LIMIT:
+        raise RunError("outbox event exceeds the size limit")
+    try:
+        event = json.loads(data)
+        sid, run_id = event["session_id"], event["run_id"]
+        if not ID.fullmatch(sid) or not ID.fullmatch(run_id) or path.name != f"{run_id}.json":
+            raise ValueError("invalid outbox identity")
+    except (ValueError, KeyError, TypeError, RecursionError) as exc:
+        raise RunError("invalid outbox event") from exc
+
+    socket_name = os.environ.get("SYSOP_PI_DELIVERY_SOCKET") or (
+        "pi-" + hashlib.sha256(sid.encode("ascii")).hexdigest()[:32] + ".sock"
+    )
+    if not NAME.fullmatch(socket_name):
+        raise RunError("SYSOP_PI_DELIVERY_SOCKET must be a socket basename under ~/.sysop")
+    endpoint = route_registry_dir() / socket_name
+    info = endpoint.lstat()
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+        raise RunError("Pi endpoint is not a user-owned socket")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        deadline = time.monotonic() + DELIVERY_TIMEOUT
+        conn.settimeout(DELIVERY_TIMEOUT)
+        conn.connect(str(endpoint))
+        conn.settimeout(max(0.001, deadline - time.monotonic()))
+        conn.sendall(data)
+        conn.shutdown(socket.SHUT_WR)
+        reply = bytearray()
+        while len(reply) < 1024 and b"\n" not in reply:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Pi acknowledgement timed out")
+            conn.settimeout(remaining)
+            chunk = conn.recv(1024 - len(reply))
+            if not chunk:
+                break
+            reply.extend(chunk)
+    try:
+        if not reply.endswith(b"\n"):
+            raise ValueError("missing acknowledgement terminator")
+        ack = json.loads(reply)
+        if ack == {"status": "persisted", "run_id": run_id}:
+            path.unlink(missing_ok=True)
+            return
+        if isinstance(ack, dict) and ack.get("status") == "rejected":
+            raise RunError("Pi rejected the event or route")
+    except (ValueError, RecursionError) as exc:
+        raise RunError("invalid or missing Pi acknowledgement") from exc
+    raise RunError("Pi has not confirmed persistence; retry delivery later")
+
+
+def try_delivery(path):
+    try:
+        deliver_result(path)
+        note(f"result delivered to Pi: {path.stem}")
+        return True
+    except (OSError, RunError) as exc:
+        note(f"result queued; delivery pending for {path.name!r}: {str(exc)!r}")
+        return False
+
+
+def retry_delivery():
+    outbox = route_registry_dir() / "outbox"
+    if not outbox.exists() and not outbox.is_symlink():
+        return 0
+    private_dir(outbox.parent)
+    private_dir(outbox)
+    success = True
+    for path in sorted(outbox.glob("*.json")):
+        if not try_delivery(path):
+            success = False
+    return 0 if success else 1
 
 
 def latest_apply(ledger):
@@ -517,10 +600,20 @@ class Project:
                 event = dict(version=1, run_id=stamp, route_id=route, session_id=sid, project=str(self.path),
                              machine=host, action=action, script=script, commit=commit, started=started,
                              exit_status=status, run_count=count, log=str(log), output=excerpt, truncated=size > 12000)
-                atomic_write(outbox / (stamp + ".json"), (json.dumps(event) + "\n").encode())
-                note("result queued for the creating Pi session")
+                queued = outbox / (stamp + ".json")
+                atomic_write(queued, (json.dumps(event) + "\n").encode())
+                directory = os.open(outbox, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
             except (OSError, RunError) as exc:
-                note(f"could not queue result: {exc}; see local log")
+                note(f"could not durably queue result: {exc}; see local log")
+            else:
+                try:
+                    try_delivery(queued)
+                except KeyboardInterrupt:
+                    note("delivery interrupted; use --deliver-pi-results to retry, not the script")
         else:
             note("Pi route unavailable; result kept in the local log")
         return status
@@ -534,6 +627,8 @@ def main():
     mode.add_argument("--undo", action="store_true", help="undo the latest outstanding apply")
     mode.add_argument("--register-pi-route", action="store_true",
                       help="set up the named script's result route without running it or invoking sudo")
+    mode.add_argument("--deliver-pi-results", action="store_true",
+                      help="retry queued delivery to live Pi without running a script or invoking sudo")
     parser.add_argument("script", nargs="?", help="script basename (default: newest script owned by you)")
     parser.add_argument("--non-interactive", action="store_true", help="use sudo -n after terminal confirmation")
     args = parser.parse_args()
@@ -541,10 +636,14 @@ def main():
         parser.error("--undo and --list do not take a script name")
     if args.register_pi_route and (not args.script or args.non_interactive):
         parser.error("--register-pi-route requires a script name and does not use --non-interactive")
+    if args.deliver_pi_results and (args.script or args.non_interactive):
+        parser.error("--deliver-pi-results does not take a script name or --non-interactive")
     os.umask(0o077)
     try:
         if not args.list and os.geteuid() == 0:
             raise RunError("run as your normal user; sysop-sudo invokes sudo itself")
+        if args.deliver_pi_results:
+            return retry_delivery()
         if not (args.list or args.register_pi_route):
             # Refuse before pinning or committing, even if a sysop child
             # invokes this runner by absolute path with a pseudo-terminal.

@@ -8,9 +8,11 @@ from pathlib import Path
 import pty
 import select
 import shlex
+import socket
 import subprocess as sp
 import sys
 import tempfile
+import threading
 import time
 
 RUNNER = Path(__file__).resolve().parents[1] / "bin/sysop-sudo"
@@ -181,6 +183,31 @@ exec "$2" -c "$runner" "${{@:5}}"
     event = next(e for p in events.glob("*.json") if (e := json.loads(p.read_text()))["action"] == "undo")
     assert event["session_id"] == "pi-one" and "ORIGINAL-UNDO" in event["output"], event
     assert "NOT-THE-APPLIED-UNDO" not in event["output"] and "runs: 1" in resolution.read_text()
+    # The runner attempts delivery after queueing, even for sudo setup failure.
+    # A persistence acknowledgement removes only that particular event.
+    seen = []
+    with socket.socket(socket.AF_UNIX) as receiver:
+        receiver.bind(str(routes / "forward.sock"))
+        receiver.listen()
+        receiver.settimeout(3)
+
+        def acknowledge():
+            with receiver.accept()[0] as conn, conn.makefile("rb") as stream:
+                delivered = json.load(stream)
+                seen.append(delivered)
+                assert (events / (delivered["run_id"] + ".json")).exists()
+                conn.sendall(json.dumps({"status": "persisted", "run_id": delivered["run_id"]}).encode() + b"\n")
+
+        worker = threading.Thread(target=acknowledge)
+        try:
+            status, summary = terminal(dict(env, DENY_SUDO="1", SYSOP_PI_DELIVERY_SOCKET="forward.sock"),
+                                       ("demo",), before=worker.start)
+        finally:
+            if worker.ident is not None:
+                worker.join()
+    assert status == 1 and "result delivered to Pi" in summary, summary
+    assert len(seen) == 1 and not seen[0]["started"] and seen[0]["exit_status"] == 1, seen
+    assert len(list(events.glob("*.json"))) == 2
     config.unlink()
     status, summary = terminal(dict(env, DENY_SUDO="1"), ("demo",))
     assert status and "unavailable (missing ~/.sysop/pi-session)" in summary and "no run counted" in summary, summary

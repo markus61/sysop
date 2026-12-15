@@ -97,7 +97,7 @@ Details, requirements, system-wide and `.deb` installs, update and uninstall:
 ## Portability
 
 No service unit is shipped. `sysop-sudo` needs Python 3.9+, Git, Bash, and
-sudo; it does not depend on Pi or model credentials.
+sudo; execution and queueing do not require Pi or model credentials.
 
 ## Run a root script
 
@@ -150,8 +150,67 @@ A matching route is **available** even if Pi is offline. The runner atomically
 queues one private `~/.sysop/outbox/<run-id>.json` event with the session and
 route IDs, exit status, target log path, and an output excerpt. For undo it
 uses the original apply's session. Without a valid route the result stays in
-the target log. This is the target-side interface only: local and SSH collection
-and delivery into Pi are separate from the runner and are not yet wired up.
+the target log.
+
+### Deliver results into a running Pi session (opt-in)
+
+Load `share/sysop/pi/sysop-delivery.ts` from this checkout with `pi -e`, or
+install the packaged extension into your Pi user extensions directory and
+reload the live session. For an existing session, use Pi's `/reload` after
+installing the extension, where the client supports it. The default local
+package installs the file at
+`/usr/local/share/sysop-package/pi/sysop-delivery.ts`; the Debian package
+installs it at `/usr/share/sysop/pi/sysop-delivery.ts`. Package installation
+does not enable it. For example, on a default local install:
+
+```sh
+mkdir -p ~/.pi/agent/extensions
+ln -s /usr/local/share/sysop-package/pi/sysop-delivery.ts ~/.pi/agent/extensions/sysop-delivery.ts
+```
+
+Keep the creating session open in Pi (TUI or RPC). The extension does not open
+a listener in the one-shot `sysop` wrapper. After `sysop-sudo` queues the result,
+it attempts to send it over a private Unix socket to that exact session. Pi
+stores it as a custom message and starts a turn, or queues a follow-up if it is
+busy. Output enters model context; use delivery only for trusted targets and
+logs suitable for your model provider. Acknowledgement means Pi saved the
+message, not that it finished responding.
+
+If Pi has not confirmed persistence, the event remains in the outbox. Retry
+from the target as the same user, without sudo or a script rerun:
+
+```sh
+sysop-sudo --deliver-pi-results
+```
+
+`/sysop-delivery` in Pi shows the socket path. If Pi crashed and left the
+socket behind, remove it only after confirming no live Pi is using that path,
+then reload the session.
+
+#### Over SSH
+
+Use OpenSSH remote Unix-socket forwarding. Register the route on the target
+first, then add the same `project → session_id → route_id` entry to the Pi
+host's private `~/.sysop/pi-session` registry (mode `0600`). The project key
+must be the **target's** canonical project path. Using absolute paths, with
+`<local-pi-socket>` from `/sysop-delivery`:
+
+```sh
+ssh -t -o ExitOnForwardFailure=yes \
+    -R '<remote-home>/.sysop/forward.sock:<local-pi-socket>' server-01
+```
+
+In that SSH shell, point the client at the forwarded socket basename:
+
+```sh
+export SYSOP_PI_DELIVERY_SOCKET=forward.sock
+sysop-sudo --sysop-path /srv/machine-project fix-network.sh
+# Or retry an already-queued event through the same tunnel:
+sysop-sudo --deliver-pi-results
+```
+
+Keep the tunnel open during delivery. Forward only to a trusted SSH account;
+that account can submit results for explicitly registered routes.
 
 ## Pi usage
 
