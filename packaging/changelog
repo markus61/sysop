@@ -1,3 +1,11 @@
+sysop (0.2.9) unstable; urgency=medium
+
+  * Ship the opt-in Pi extension for live delivery of queued script results
+    over a local Unix socket or an SSH-forwarded socket.
+  * Add a delivery retry command that does not rerun scripts or require sudo.
+
+ -- sysop maintainers <root@localhost>  Tue, 15 Dec 2026 19:33:33 +0100
+
 sysop (0.2.8) unstable; urgency=medium
 
   * Add user-side Pi route registration for a named script. Create a private
