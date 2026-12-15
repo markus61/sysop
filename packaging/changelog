@@ -1,3 +1,11 @@
+sysop (0.2.8) unstable; urgency=medium
+
+  * Add user-side Pi route registration for a named script. Create a private
+    registry and fix owner-controlled permissions without invoking sudo.
+  * Explain why a result route is unavailable in the confirmation prompt.
+
+ -- sysop maintainers <root@localhost>  Tue, 15 Dec 2026 18:50:45 +0100
+
 sysop (0.2.7) unstable; urgency=medium
 
   * Use the packaged AGENTS.md root policy for each agent run and warn when the

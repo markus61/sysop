@@ -4,7 +4,7 @@ title: sysop
 description: Run Pi locally with sysop and run pinned root scripts with sysop-sudo on the execution host.
 tags: [documentation, sysop, wrapper, pi, sudo, undo]
 status: stable
-generated: { by: "pi/gpt-6.2-sol", at: "2026-12-15T17:26:17Z" }
+generated: { by: "pi/gpt-6.2-sol", at: "2026-12-15T17:50:45Z" }
 sources:
   - id: script
     resource: file://@SYSOP_BIN@
@@ -109,9 +109,20 @@ the script fails; a sudo denial or root setup failure is not counted. Successful
 undo marks the apply undone. If undo fails, the next attempt uses the current
 undo script. The ledger format is unchanged.[^runner]
 
-Use the script's literal `SESSION_ID` and canonical project path in the
-execution user's `~/.sysop/pi-session` route registry. The directory must be
-private (mode `0700`) and the file private (mode `0600`), both owned by the user.
+On the execution host, register the result route as your normal user before
+applying the script. Use the same project path for registration and apply:[^runner]
+
+```sh
+sysop-sudo --sysop-path /srv/machine-project --register-pi-route fix-network.sh
+```
+
+Registration does not run the script or invoke sudo. It creates or tightens
+`~/.sysop` to mode `0700` and writes the user-owned registry
+`~/.sysop/pi-session` with mode `0600`. The key is the script's literal
+`SESSION_ID` under the canonical project path. The default route ID is the
+session ID; existing entries are preserved. Registration refuses symlinks,
+malformed registries, and registries writable by other users.[^runner]
+
 Example version-1 registry:
 
 ```json

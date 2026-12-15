@@ -1,6 +1,7 @@
 # Directory Update Log
 
 ## @DATE@
+* **Package 0.2.8**: [Register Pi result routes](documentation/sysop.md#results-and-undo) as the target user without running the script or invoking sudo. The runner explains why an unconfigured route is unavailable.
 * **Install and update**: The default system-local install puts both commands in `/usr/local/bin` and keeps the packaged templates separate from the machine project. The [install guide](documentation/install.md) explains the owner-run update; the [workflow guide](documentation/sysop.md) documents terminal-only execution and how to return results to Pi.
 * **Target-side execution**: [sysop-sudo](documentation/sysop.md#terminal-confirmation) replaces the Pi approval backchannel with terminal confirmation on the executing host and queues results for configured session routes.
 * **Deprecations**: Every bundle retains [Documentation / Deprecations](documentation/deprecations/). OpenCode and `okn` are deprecated; all sysop uses of `okn` have been removed.

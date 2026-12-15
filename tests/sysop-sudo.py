@@ -98,10 +98,54 @@ exec "$2" -c "$runner" "${{@:5}}"
     undo.write_text("#!/bin/bash\nSESSION_ID=other-session\necho ORIGINAL-UNDO\n")
     resolution.write_text("---\ntype: Resolution\nruns: 0\n---\n")
     routes = home / ".sysop"
-    routes.mkdir(mode=0o700)
     config = routes / "pi-session"
-    config.write_text(json.dumps({"version": 1, "projects": {str(project): {"pi-one": "route-123"}}}))
-    config.chmod(0o600)
+
+    def register(script="demo"):
+        return sp.run(CLI + ["--register-pi-route", script], env=env, text=True, capture_output=True)
+
+    # Do not silently configure a route during an apply/undo. In particular,
+    # an existing shared directory must not be used for privileged output.
+    routes.mkdir(mode=0o775)
+    routes.chmod(0o775)
+    status, summary = terminal(env, ("demo",), answer=b"\n")
+    assert status and "unavailable (~/.sysop must be private" in summary, summary
+    assert not config.exists() and not calls.exists()
+    result = register()
+    assert result.returncode == 0, result.stderr
+    assert routes.stat().st_mode & 0o777 == 0o700
+    assert config.stat().st_mode & 0o777 == 0o600
+    assert json.loads(config.read_text()) == {"version": 1, "projects": {str(project): {"pi-one": "pi-one"}}}
+    assert git("rev-parse", "HEAD") == head and not calls.exists()
+
+    # A new home gets a private registry too. Re-registration must preserve
+    # existing route IDs and must not overwrite registries it can't trust.
+    config.unlink()
+    routes.rmdir()
+    other = base / "other-directory"
+    other.mkdir()
+    routes.symlink_to(other, target_is_directory=True)
+    assert register().returncode and not list(other.iterdir())
+    routes.unlink()
+    assert register().returncode == 0
+    config.unlink()
+    target = other / "registry"
+    target.write_text("do not follow this link\n")
+    config.symlink_to(target)
+    assert register().returncode and config.is_symlink() and target.read_text() == "do not follow this link\n"
+    config.unlink()
+    registry = {"version": 1, "projects": {str(project): {"pi-one": "route-123"},
+                                             "/other": {"pi-two": "route-456"}}}
+    config.write_text(json.dumps(registry))
+    config.chmod(0o664)
+    assert register().returncode and json.loads(config.read_text()) == registry
+    config.chmod(0o644)
+    assert register().returncode == 0 and json.loads(config.read_text()) == registry
+    assert config.stat().st_mode & 0o777 == 0o600
+    missing_sid = scripts / "no-session"
+    missing_sid.write_text("#!/bin/bash\nexit 0\n")
+    result = register(missing_sid.name)
+    assert result.returncode and "no literal SESSION_ID" in result.stderr
+    missing_sid.unlink()
     listed = sp.check_output(CLI + ["--list"], env=env, text=True)
     assert "demo  [undo: demo.undo]" in listed, listed
     no_tty = sp.run(CLI + ["demo"], input="yes\n", env=env, text=True, capture_output=True)
@@ -119,7 +163,7 @@ exec "$2" -c "$runner" "${{@:5}}"
 
     def change_after_pinning():
         assert not calls.exists()
-        main.write_text("#!/bin/bash\necho NOT-THE-PINNED-SCRIPT\n")
+        main.write_text("#!/bin/bash\nSESSION_ID=pi-one\necho NOT-THE-PINNED-SCRIPT\n")
 
     status, summary = terminal(env, ("demo", "--non-interactive"), before=change_after_pinning)
     assert status == 3 and "result queued" in summary and "UNIQUE-SCRIPT-TEXT" not in summary, (status, summary)
@@ -139,13 +183,15 @@ exec "$2" -c "$runner" "${{@:5}}"
     assert "NOT-THE-APPLIED-UNDO" not in event["output"] and "runs: 1" in resolution.read_text()
     config.unlink()
     status, summary = terminal(dict(env, DENY_SUDO="1"), ("demo",))
-    assert status and "Pi route:   unavailable" in summary and "no run counted" in summary, summary
+    assert status and "unavailable (missing ~/.sysop/pi-session)" in summary and "no run counted" in summary, summary
     assert "runs: 1" in resolution.read_text() and len(list(events.glob("*.json"))) == 2
     assert len((state / "applied.tsv").read_text().splitlines()) == 2
-    config.write_text('{"version":1,"version":1,"projects":{}}')
+    malformed = '{"version":1,"version":1,"projects":{}}'
+    config.write_text(malformed)
     config.chmod(0o600)
+    assert register().returncode and config.read_text() == malformed
     status, summary = terminal(env, ("demo",))
-    assert status == 0 and "Pi route:   unavailable" in summary and "local log" in summary, summary
+    assert status == 0 and "unavailable (invalid JSON" in summary and "local log" in summary, summary
     assert "runs: 2" in resolution.read_text() and len(list(events.glob("*.json"))) == 2
     with (state / "sudo.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

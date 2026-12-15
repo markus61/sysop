@@ -125,10 +125,22 @@ a sudo denial does not count. Undo uses the applied commit on its first attempt.
 
 ### Pi result route (target-side interface)
 
-`sysop-sudo` looks up the literal `SESSION_ID` in the pinned script using the
-canonical target project path. Install a version-1 JSON registry at
-`~/.sysop/pi-session` on the execution host (directory mode `0700`, file mode
-`0600`, both owned by the execution user). For example:
+To set up result queueing, run this once for the script's session as your
+normal user on the execution host, with the same project path as the apply:
+
+```sh
+sysop-sudo --sysop-path /srv/machine-project --register-pi-route fix-network.sh
+```
+
+This does not run the script or invoke sudo. It creates or tightens `~/.sysop`
+to mode `0700` and writes the user-owned `~/.sysop/pi-session` registry with
+mode `0600`. Only those two paths are changed. It uses the script's literal
+`SESSION_ID` as the default route ID and preserves existing entries. Symlinks,
+malformed registries, and registries writable by other users are refused.
+Package installation does not touch home directories.
+
+At apply time, `sysop-sudo` looks up the literal `SESSION_ID` in the pinned
+script under the canonical project path. A version-1 registry looks like this:
 
 ```json
 {"version":1,"projects":{"/srv/machine-project":{"pi-session-id":"route-id"}}}

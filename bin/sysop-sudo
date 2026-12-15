@@ -20,6 +20,7 @@ import uuid
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}\Z")
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,254}\Z")
 OID = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
+ROUTE_LIMIT = 65536
 SESSION = re.compile(rb'''^SESSION_ID=(?:(['"])([A-Za-z0-9][A-Za-z0-9_.-]{0,254})\1|([A-Za-z0-9][A-Za-z0-9_.-]{0,254}))[ \t]*(?:#.*)?$''')
 ROOT_RUNNER = r'''
 set -u
@@ -149,37 +150,89 @@ def private_dir(path):
         raise RunError(f"not a private user directory: {path}")
 
 
+def load_routes(directory, repair=False):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open("pi-session", flags, dir_fd=directory), "rb") as file:
+        info = os.fstat(file.fileno())
+        # Registration may tighten a readable registry, but must not trust a
+        # file that other users could have written.
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & (0o022 if repair else 0o077)):
+            raise RunError("~/.sysop/pi-session must be a private regular file owned by you")
+        data = file.read(ROUTE_LIMIT + 1)
+    if len(data) > ROUTE_LIMIT:
+        raise RunError("~/.sysop/pi-session exceeds the size limit")
+
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate route key")
+        return result
+
+    try:
+        config = json.loads(data, object_pairs_hook=unique)
+    except (ValueError, RecursionError) as exc:
+        raise RunError("invalid JSON in ~/.sysop/pi-session") from exc
+    if (not isinstance(config, dict) or type(config.get("version")) is not int or config["version"] != 1
+            or not isinstance(config.get("projects"), dict)):
+        raise RunError("~/.sysop/pi-session must be a version-1 route registry")
+    return config
+
+
+def route_registry_dir():
+    return Path.home() / ".sysop"
+
+
 def find_route(project, sid):
     if not sid:
-        return None
-    path = Path.home() / ".sysop" / "pi-session"
+        return None, "no SESSION_ID in the script or apply record"
     try:
-        parent = path.parent.lstat()
-        if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid() or parent.st_mode & 0o077:
-            return None
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
-            info = os.fstat(file.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-                return None
-            data = file.read(65537)
-        if len(data) > 65536:
-            return None
-
-        def unique(pairs):
-            result = dict(pairs)
-            if len(result) != len(pairs):
-                raise ValueError("duplicate route key")
-            return result
-
-        config = json.loads(data, object_pairs_hook=unique)
-        if not isinstance(config, dict) or type(config.get("version")) is not int or config["version"] != 1:
-            return None
-        route = config["projects"][str(project)][sid]
+        directory = os.open(route_registry_dir(), os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+        try:
+            info = os.fstat(directory)
+            if info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise RunError("~/.sysop must be private and owned by you")
+            routes = load_routes(directory)["projects"].get(str(project), {})
+        finally:
+            os.close(directory)
+        route = routes.get(sid) if isinstance(routes, dict) else None
         if isinstance(route, str) and ID.fullmatch(route):
-            return route
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        pass
-    return None
+            return route, None
+        return None, "no valid route for this project and SESSION_ID"
+    except FileNotFoundError:
+        return None, "missing ~/.sysop/pi-session"
+    except OSError:
+        return None, "could not open ~/.sysop/pi-session (symlinks are not allowed)"
+    except RunError as exc:
+        return None, str(exc)
+
+
+def register_route(project, sid):
+    path = route_registry_dir()
+    path.mkdir(mode=0o700, exist_ok=True)
+    directory = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+    try:
+        if os.fstat(directory).st_uid != os.getuid():
+            raise RunError("~/.sysop must be owned by you")
+        os.fchmod(directory, 0o700)
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        try:
+            config = load_routes(directory, repair=True)
+        except FileNotFoundError:
+            config = {"version": 1, "projects": {}}
+        routes = config["projects"].setdefault(str(project), {})
+        if not isinstance(routes, dict):
+            raise RunError("invalid project entry in ~/.sysop/pi-session")
+        route = routes.setdefault(sid, sid)
+        if not isinstance(route, str) or not ID.fullmatch(route):
+            raise RunError("invalid existing route for this SESSION_ID in ~/.sysop/pi-session")
+        data = (json.dumps(config, indent=2) + "\n").encode()
+        if len(data) > ROUTE_LIMIT:
+            raise RunError("updated ~/.sysop/pi-session would exceed the size limit")
+        atomic_write(path / "pi-session", data)
+    finally:
+        os.close(directory)
+    return route
 
 
 def latest_apply(ledger):
@@ -195,14 +248,15 @@ def latest_apply(ledger):
     raise RunError("nothing to undo: no outstanding undoable apply")
 
 
-def confirm(host, script, action, count, route):
+def confirm(host, script, action, count, route_problem):
     try:
         # Do not accept piped input, even if the caller has a controlling tty.
         if not sys.stdin.isatty():
             raise RunError("execution requires terminal confirmation (for SSH, allocate a tty)")
+        route_status = f"unavailable ({route_problem})" if route_problem else "available"
         with open("/dev/tty", "r") as reader, open("/dev/tty", "w", buffering=1) as writer:
             writer.write(f"Machine:    {host}\nAction:     {action}\nScript:     {script}\n"
-                         f"Run count:  {count}\nPi route:   {'available' if route else 'unavailable'}\n\n"
+                         f"Run count:  {count}\nPi route:   {route_status}\n\n"
                          f"Execute as root on {host}? [y/N] ")
             writer.flush()
             answer = reader.readline(32)
@@ -257,6 +311,15 @@ class Project:
         if not candidates:
             raise RunError("no script of yours found; name one or use --list")
         return max(candidates)[1]
+
+    def register_pi_route(self, script):
+        name = self.select(script)
+        with (self.scripts / name).open("rb") as file:
+            sid = session_id(file.read(65536))
+        if not sid:
+            raise RunError(f"{name} has no literal SESSION_ID; no route registered")
+        route = register_route(self.path, sid)
+        note(f"registered route {route} for {name} (session {sid}); results will be queued locally")
 
     def head(self):
         return git(self.top, "rev-parse", "HEAD").decode().strip()
@@ -387,8 +450,8 @@ class Project:
         host = socket.gethostname()
         if not host or not all(c.isprintable() for c in host):
             raise RunError("invalid machine hostname")
-        route = find_route(self.path, sid)
-        if not confirm(host, script, action, count if count is not None else "unavailable", route):
+        route, route_problem = find_route(self.path, sid)
+        if not confirm(host, script, action, count if count is not None else "unavailable", route_problem):
             raise RunError("declined; nothing was run")
         commit = self.commit(head, tree, paths, f"sysop-sudo: {script} (confirmed on target)") if paths else tree
         blob = git(self.top, "rev-parse", f"{commit}:{(self.prefix / script).as_posix()}").decode().strip()
@@ -469,16 +532,20 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true", help="list eligible scripts without prompting")
     mode.add_argument("--undo", action="store_true", help="undo the latest outstanding apply")
+    mode.add_argument("--register-pi-route", action="store_true",
+                      help="set up the named script's result route without running it or invoking sudo")
     parser.add_argument("script", nargs="?", help="script basename (default: newest script owned by you)")
     parser.add_argument("--non-interactive", action="store_true", help="use sudo -n after terminal confirmation")
     args = parser.parse_args()
     if args.script is not None and (args.undo or args.list):
         parser.error("--undo and --list do not take a script name")
+    if args.register_pi_route and (not args.script or args.non_interactive):
+        parser.error("--register-pi-route requires a script name and does not use --non-interactive")
     os.umask(0o077)
     try:
         if not args.list and os.geteuid() == 0:
             raise RunError("run as your normal user; sysop-sudo invokes sudo itself")
-        if not args.list:
+        if not (args.list or args.register_pi_route):
             # Refuse before pinning or committing, even if a sysop child
             # invokes this runner by absolute path with a pseudo-terminal.
             with open("/proc/self/status", encoding="utf-8") as status:
@@ -489,6 +556,9 @@ def main():
         project = Project(args.sysop_path)
         if args.list:
             project.list()
+            return 0
+        if args.register_pi_route:
+            project.register_pi_route(args.script)
             return 0
         return project.run(args)
     except sp.CalledProcessError as exc:
