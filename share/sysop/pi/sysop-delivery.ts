@@ -109,6 +109,7 @@ function reply(client: Socket, status: string, runId?: string) {
 export default function (pi: ExtensionAPI) {
   let server: Server | undefined;
   let endpoint: string | undefined;
+  let unavailable: string | undefined;
   let active: ExtensionContext | undefined;
   const clients = new Set<Socket>();
   const pending = new Map<string, Pending>();
@@ -170,7 +171,17 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_start", async (_event, ctx) => {
     const sessionId = ctx.sessionManager.getSessionId();
-    if ((ctx.mode !== "tui" && ctx.mode !== "rpc") || !ctx.sessionManager.getSessionFile() || !ID.test(sessionId)) return;
+    // SDK hosts such as Pi GUI attach a UI but may leave the mode at its
+    // default ("print"). A one-shot CLI run has no attached UI.
+    if (ctx.mode === "json" || !(ctx.hasUI || ctx.mode === "tui" || ctx.mode === "rpc")) {
+      unavailable = `no live UI or RPC host (mode: ${ctx.mode})`;
+      return;
+    }
+    if (!ctx.sessionManager.getSessionFile() || !ID.test(sessionId)) {
+      unavailable = "this session has no supported persistent destination";
+      return;
+    }
+    unavailable = undefined;
     const dir = join(homedir(), ".sysop");
     const path = join(dir, `pi-${hash(sessionId).slice(0, 32)}.sock`);
     try {
@@ -255,13 +266,15 @@ export default function (pi: ExtensionAPI) {
         });
       });
     } catch (error) {
-      ctx.ui.notify(`sysop delivery unavailable: ${String(error)}`, "warning");
+      unavailable = String(error);
+      ctx.ui.notify(`sysop delivery unavailable: ${unavailable}`, "warning");
     }
   });
 
   pi.on("session_shutdown", async () => {
     active = undefined;
     endpoint = undefined;
+    unavailable = undefined;
     for (const client of clients) client.destroy();
     pending.clear();
     const listener = server;
@@ -273,6 +286,9 @@ export default function (pi: ExtensionAPI) {
 
   pi.registerCommand("sysop-delivery", {
     description: "Show the live sysop delivery socket for this session",
-    handler: async (_args, ctx) => ctx.ui.notify(endpoint ?? "No sysop delivery listener", "info"),
+    handler: async (_args, ctx) => {
+      const status = endpoint ?? `No sysop delivery listener${unavailable ? `: ${unavailable}` : ""}`;
+      ctx.ui.notify(`${status}\nSession: ${ctx.sessionManager.getSessionId()}`, endpoint ? "info" : "warning");
+    },
   });
 }

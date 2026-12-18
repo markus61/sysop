@@ -168,7 +168,7 @@ mkdir -p ~/.pi/agent/extensions
 ln -s /usr/local/share/sysop-package/pi/sysop-delivery.ts ~/.pi/agent/extensions/sysop-delivery.ts
 ```
 
-Keep the creating session open in Pi (TUI or RPC). The extension does not open
+Keep the creating session open in Pi (TUI, Pi GUI, or RPC). The extension does not open
 a listener in the one-shot `sysop` wrapper. After `sysop-sudo` queues the result,
 it attempts to send it over a private Unix socket to that exact session. Pi
 stores it as a custom message and starts a turn, or queues a follow-up if it is

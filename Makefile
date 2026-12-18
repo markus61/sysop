@@ -81,7 +81,8 @@ deb:
 	find $(DEBROOT) -type f ! -perm /111 -exec chmod 644 {} +
 	find $(DEBROOT) -type f -perm /111 -exec chmod 755 {} +
 	mkdir -p dist
-	dpkg-deb --root-owner-group --build $(DEBROOT) dist/sysop_$(VERSION)_all.deb
+	# Older dpkg releases cannot unpack zstd-compressed package members.
+	dpkg-deb -Zgzip --root-owner-group --build $(DEBROOT) dist/sysop_$(VERSION)_all.deb
 	@echo dist/sysop_$(VERSION)_all.deb
 
 clean:

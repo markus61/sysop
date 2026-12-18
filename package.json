@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "Dev-only editor support for share/sysop/pi/*.ts (not shipped)",
+  "devDependencies": {
+    "@types/node": "^24.0.0"
+  }
+}

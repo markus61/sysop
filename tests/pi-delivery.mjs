@@ -74,8 +74,10 @@ try {
   assert.equal(offline.status, 1, offline.stderr);
   assert(existsSync(eventFile));
 
-  await emit("session_start", {}, { ...ctx, mode: "json" });
-  assert(!existsSync(endpoint(sid)), "one-shot Pi should not listen");
+  for (const mode of ["json", "print"]) {
+    await emit("session_start", {}, { ...ctx, mode, hasUI: false });
+    assert(!existsSync(endpoint(sid)), "one-shot Pi should not listen");
+  }
   await emit("session_start");
   assert(existsSync(endpoint(sid)), alerts.join("\n"));
 
@@ -111,8 +113,10 @@ try {
 
   await emit("session_shutdown");
   assert(!existsSync(endpoint(sid)));
+  // Pi GUI supplies a UI context without setting an explicit SDK mode.
+  await emit("session_start", {}, { ...ctx, mode: "print", hasUI: true });
+  assert(existsSync(endpoint(sid)), "a live SDK UI should listen even in default print mode");
   // Reopening the exact session deduplicates a previously persisted result.
-  await emit("session_start");
   queue();
   const resumed = await retry();
   assert.equal(resumed.status, 0, resumed.stderr);
