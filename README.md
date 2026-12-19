@@ -189,11 +189,37 @@ then reload the session.
 
 #### Over SSH
 
-Use OpenSSH remote Unix-socket forwarding. Register the route on the target
-first, then add the same `project → session_id → route_id` entry to the Pi
-host's private `~/.sysop/pi-session` registry (mode `0600`). The project key
-must be the **target's** canonical project path. Using absolute paths, with
-`<local-pi-socket>` from `/sysop-delivery`:
+To start forwarding automatically whenever a live Pi session is created or
+resumed, set these variables in the environment that launches Pi (or the Pi
+GUI host) with the delivery extension enabled:
+
+```sh
+export SYSOP_PI_SSH_TARGET=operator@server-01  # or an OpenSSH host alias
+export SYSOP_PI_SSH_REMOTE_HOME=/home/operator # absolute home on the target
+pi -e /path/to/sysop-delivery.ts                # use pi -c -e … to resume
+```
+
+The SSH account needs a private `~/.sysop` directory (mode `0700`),
+non-interactive SSH authentication with a known host key, and permission to
+use OpenSSH remote Unix-socket forwarding. Prepare the directory with
+`mkdir -m 700 ~/.sysop` if it doesn't already exist, or register a route as
+shown above. The extension opens the local socket first, then starts SSH.
+`/sysop-delivery` reports the forward and shows the
+`export SYSOP_PI_DELIVERY_SOCKET=...` line to run in the target shell. Use
+that shell to run `sysop-sudo` or retry delivery. The basename changes when
+the session is reopened; closing the session closes the tunnel. A failed
+forward is reported without disabling local delivery. After fixing the
+problem, reload the session to retry. One-shot `sysop` runs do not start a
+listener or SSH tunnel.
+
+For **either** automatic or manual forwarding, register the route on the
+target before running the script, and add the same
+`project → session_id → route_id` entry to the Pi host's private
+`~/.sysop/pi-session` registry (mode `0600`). The project key must be the
+**target's** canonical project path.
+
+To forward manually instead, use absolute paths and get `<local-pi-socket>`
+from `/sysop-delivery`:
 
 ```sh
 ssh -t -o ExitOnForwardFailure=yes \

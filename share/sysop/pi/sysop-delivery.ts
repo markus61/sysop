@@ -1,8 +1,9 @@
-import { createHash } from "node:crypto";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const TYPE = "sysop-execution-result";
@@ -106,10 +107,67 @@ function reply(client: Socket, status: string, runId?: string) {
   }
 }
 
+const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
+
+function startForward(target: string, remoteHome: string, localPath: string) {
+  if (!target || target.startsWith("-") || /[\s\p{Cc}]/u.test(target)) {
+    throw new Error("SYSOP_PI_SSH_TARGET must be an SSH destination or alias");
+  }
+  if (![remoteHome, localPath].every((path) => posix.isAbsolute(path) && !/[:\p{Cc}]/u.test(path))) {
+    throw new Error("SSH forwarding needs absolute Unix socket paths without colons or control characters");
+  }
+  // Use a fresh basename on each open so stale sockets cannot block a resume
+  // and a second client cannot replace a live session's forward.
+  const name = `pi-forward-${randomBytes(12).toString("hex")}.sock`;
+  const dir = posix.join(remoteHome, ".sysop");
+  const path = posix.join(dir, name);
+  if (Buffer.byteLength(path) >= 108) throw new Error("remote Unix socket path is too long");
+
+  // Keep the command alive through stdin. On a normal shutdown it removes the
+  // remote socket before exiting. ExitOnForwardFailure makes bind errors fatal.
+  const readyLine = "sysop-forward-ready";
+  const command = `test ! -L ${quote(dir)} && ` +
+    `test "$(stat -c '%u:%a' -- ${quote(dir)})" = "$(id -u):700" && ` +
+    `test -S ${quote(path)} || exit 1; ` +
+    `printf '%s\\n' ${quote(readyLine)}; cat >/dev/null; rm -f -- ${quote(path)}`;
+  const child = spawn("ssh", ["-T", "-a", "-x", "-S", "none", "-o", "BatchMode=yes",
+    "-o", "ForkAfterAuthentication=no", "-o", "StdinNull=no", "-o", "ExitOnForwardFailure=yes",
+    "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", "-R", `${path}:${localPath}`, target, command]);
+  child.stdin.on("error", () => { /* An exited ssh may close stdin first. */ });
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", (text: string) => { stderr = (stderr + text).slice(-2000); });
+  const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+  const ready = new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("SSH forwarding timed out")), 15000);
+    let output = "";
+    child.stdout.setEncoding("utf8").on("data", (text: string) => {
+      output = (output + text).slice(-4096);
+      if (output.split("\n").slice(0, -1).includes(readyLine)) {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+    child.on("error", (error) => { clearTimeout(timer); reject(error); });
+    void closed.then(() => {
+      clearTimeout(timer);
+      reject(new Error(clean(stderr).trim() || "SSH exited before forwarding was ready; check the target's private ~/.sysop directory"));
+    });
+  });
+  return { child, name, target, closed, ready };
+}
+
+async function stopForward({ child, closed }: { child: ChildProcessWithoutNullStreams; closed: Promise<void> }) {
+  child.stdin.end();
+  const timer = setTimeout(() => child.kill("SIGKILL"), 1000);
+  try { await closed; } finally { clearTimeout(timer); }
+}
+
 export default function (pi: ExtensionAPI) {
   let server: Server | undefined;
   let endpoint: string | undefined;
   let unavailable: string | undefined;
+  let forward: ReturnType<typeof startForward> | undefined;
+  let forwardStatus: string | undefined;
   let active: ExtensionContext | undefined;
   const clients = new Set<Socket>();
   const pending = new Map<string, Pending>();
@@ -268,6 +326,34 @@ export default function (pi: ExtensionAPI) {
     } catch (error) {
       unavailable = String(error);
       ctx.ui.notify(`sysop delivery unavailable: ${unavailable}`, "warning");
+      return;
+    }
+
+    const target = process.env.SYSOP_PI_SSH_TARGET;
+    const remoteHome = process.env.SYSOP_PI_SSH_REMOTE_HOME;
+    if (target === undefined && remoteHome === undefined) return;
+    let tunnel: ReturnType<typeof startForward> | undefined;
+    try {
+      if (!target || !remoteHome) throw new Error("set both SYSOP_PI_SSH_TARGET and SYSOP_PI_SSH_REMOTE_HOME");
+      forward = tunnel = startForward(target, remoteHome, path);
+      await tunnel.ready;
+      if (active !== ctx || forward !== tunnel) return;
+      forwardStatus = `SSH forward to ${target}: export SYSOP_PI_DELIVERY_SOCKET=${tunnel.name}`;
+      ctx.ui.notify(forwardStatus, "info");
+      void tunnel.closed.then(() => {
+        if (forward !== tunnel) return;
+        forward = undefined;
+        forwardStatus = "SSH forwarding disconnected; reload the session to reopen it";
+        ctx.ui.notify(forwardStatus, "warning");
+      });
+    } catch (error) {
+      if (active !== ctx) return;
+      forwardStatus = `SSH forwarding unavailable: ${String(error)}`;
+      ctx.ui.notify(forwardStatus, "warning");
+      if (tunnel && forward === tunnel) {
+        forward = undefined;
+        await stopForward(tunnel);
+      }
     }
   });
 
@@ -275,20 +361,28 @@ export default function (pi: ExtensionAPI) {
     active = undefined;
     endpoint = undefined;
     unavailable = undefined;
+    forwardStatus = undefined;
+    const tunnel = forward;
+    forward = undefined;
     for (const client of clients) client.destroy();
     pending.clear();
     const listener = server;
     server = undefined;
     // Node unlinks the bound socket on close. Do not remove an existing
     // path on startup: it may belong to a different live Pi process.
-    if (listener) await new Promise<void>((resolve) => listener.close(() => resolve()));
+    await Promise.all([
+      listener && new Promise<void>((resolve) => listener.close(() => resolve())),
+      tunnel && stopForward(tunnel),
+    ]);
   });
 
   pi.registerCommand("sysop-delivery", {
-    description: "Show the live sysop delivery socket for this session",
+    description: "Show the live sysop delivery socket and SSH forwarding status",
     handler: async (_args, ctx) => {
       const status = endpoint ?? `No sysop delivery listener${unavailable ? `: ${unavailable}` : ""}`;
-      ctx.ui.notify(`${status}\nSession: ${ctx.sessionManager.getSessionId()}`, endpoint ? "info" : "warning");
+      const detail = forwardStatus ? `\n${forwardStatus}` : "";
+      ctx.ui.notify(`${status}\nSession: ${ctx.sessionManager.getSessionId()}${detail}`,
+        endpoint && (!forwardStatus || forward) ? "info" : "warning");
     },
   });
 }

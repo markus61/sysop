@@ -2,14 +2,16 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import delivery from "../share/sysop/pi/sysop-delivery.ts";
 
 const home = mkdtempSync("/tmp/sysop-pi-");
-const originalHome = process.env.HOME;
+const originalEnv = { ...process.env };
 process.env.HOME = home;
+delete process.env.SYSOP_PI_SSH_TARGET;
+delete process.env.SYSOP_PI_SSH_REMOTE_HOME;
 const dir = join(home, ".sysop");
 const outbox = join(dir, "outbox");
 const session = join(home, "session.jsonl");
@@ -26,9 +28,10 @@ const hooks = new Map();
 const writes = [];
 const entries = [];
 const alerts = [];
+const commands = new Map();
 const pi = {
   on: (name, fn) => hooks.set(name, fn),
-  registerCommand: () => {},
+  registerCommand: (name, command) => commands.set(name, command),
   sendMessage: (message, options) => writes.push({ message, options }),
 };
 const ctx = {
@@ -126,10 +129,56 @@ try {
   const replacement = { ...ctx, sessionManager: { ...ctx.sessionManager, getSessionId: () => "replacement" } };
   await emit("session_start", {}, replacement);
   assert(existsSync(endpoint("replacement")) && !existsSync(endpoint(sid)));
+  await emit("session_shutdown");
+
+  const sshArgs = join(home, "ssh-args");
+  const sshStopped = join(home, "ssh-stopped");
+  writeFileSync(join(home, "ssh"), `#!/bin/sh
+printf '%s\\n' "$@" > "$HOME/ssh-args"
+if [ "$SYSOP_TEST_SSH_FAIL" = 1 ]; then
+  echo 'remote bind failed' >&2
+  exit 255
+fi
+printf 'sysop-forward-ready\\n'
+/bin/cat >/dev/null
+: > "$HOME/ssh-stopped"
+`, { mode: 0o700 });
+  process.env.PATH = `${home}:${originalEnv.PATH}`;
+  process.env.SYSOP_PI_SSH_TARGET = "operator@remote";
+  process.env.SYSOP_PI_SSH_REMOTE_HOME = "/home/operator";
+  process.env.SYSOP_TEST_SSH_FAIL = "0";
+
+  await emit("session_start", {}, { ...ctx, mode: "json", hasUI: false });
+  assert(!existsSync(sshArgs), "one-shot Pi should not start SSH");
+  let previousForward;
+  for (const context of [replacement, ctx]) {
+    await emit("session_start", {}, context);
+    const argv = readFileSync(sshArgs, "utf8").split("\n");
+    const binding = argv[argv.indexOf("-R") + 1];
+    const [, name, localPath] = /^\/home\/operator\/\.sysop\/(pi-forward-[a-f0-9]+\.sock):(.+)$/.exec(binding);
+    assert(argv.includes("operator@remote"));
+    assert(argv.includes("ExitOnForwardFailure=yes"));
+    assert.equal(localPath, endpoint(context.sessionManager.getSessionId()));
+    assert(existsSync(localPath), "forward points to a live local socket");
+    assert.notEqual(name, previousForward, "resuming must not reuse a potentially stale remote socket");
+    previousForward = name;
+    await commands.get("sysop-delivery").handler("", context);
+    assert(alerts.at(-1).includes(`export SYSOP_PI_DELIVERY_SOCKET=${name}`));
+    await emit("session_shutdown");
+    assert(!existsSync(localPath));
+    assert(existsSync(sshStopped), "shutdown closes the SSH process cleanly");
+    rmSync(sshStopped);
+  }
+  process.env.SYSOP_TEST_SSH_FAIL = "1";
+  await emit("session_start");
+  assert.match(alerts.at(-1), /SSH forwarding unavailable: .*remote bind failed/);
+  assert(existsSync(endpoint(sid)), "failed SSH leaves local delivery available");
 } finally {
   await emit("session_shutdown");
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
+  for (const key of ["HOME", "PATH", "SYSOP_PI_SSH_TARGET", "SYSOP_PI_SSH_REMOTE_HOME", "SYSOP_TEST_SSH_FAIL"]) {
+    if (originalEnv[key] === undefined) delete process.env[key];
+    else process.env[key] = originalEnv[key];
+  }
   rmSync(home, { recursive: true, force: true });
 }
 console.log("live Pi delivery bridge tests passed");
