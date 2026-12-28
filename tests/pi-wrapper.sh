@@ -145,7 +145,6 @@ exit 99
 GETENT
 chmod +x "$tmp/bin/sudo" "$tmp/bin/getent"
 for tool in sudoedit doas su pkexec sysop-sudo; do ln -s sudo "$tmp/bin/$tool"; done
-export SUDO_BIN="$tmp/bin/sudo"
 TEST_PRIVILEGE_GUARDS=true run --new 'same account' > "$tmp/out"
 test "$(head -n 1 "$SYSOP_STATE_DIR/identity")" = human
 test "$(tail -n 1 "$SYSOP_STATE_DIR/identity")" = "$HOME"

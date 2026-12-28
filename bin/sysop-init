@@ -56,7 +56,14 @@ subst() {
         -e "s|@STAMP@|$(date -u +%Y-%m-%dT%H:%M:%SZ)|g"
 }
 
-created=0 refreshed=0 kept=0 differs=0
+created=0 refreshed=0 kept=0 differs=0 protected=0
+
+# Deliberately locked files (root-owned or immutable) must not abort an update.
+skip_protected() {
+    [[ ! -w $1 ]] || return 1
+    protected=$((protected + 1))
+    echo "protected $1 (not writable; kept, unlock it to update)"
+}
 
 # put <source> <destination> <managed|seed>
 # The source goes through subst. An existing destination is only replaced for
@@ -71,6 +78,8 @@ put() {
         created=$((created + 1)); echo "created   $dst"
     elif cmp -s "$new" "$dst"; then
         kept=$((kept + 1))
+    elif [[ $kind == managed && $update == true ]] && skip_protected "$dst"; then
+        :
     elif [[ $kind == managed && $update == true ]]; then
         install -m "$(stat -c %a "$src")" "$new" "$dst"
         refreshed=$((refreshed + 1)); echo "refreshed $dst"
@@ -93,7 +102,7 @@ while IFS= read -r -d '' file; do
         *) put "$file" "$target/$rel" managed ;;
     esac
 done < <(find "$share/project" -type f -print0 | sort -z)
-chmod +x "$target/.githooks/pre-commit"
+[[ -x $target/.githooks/pre-commit ]] || chmod +x "$target/.githooks/pre-commit"
 [[ -e $target/CLAUDE.md || -L $target/CLAUDE.md ]] || ln -s AGENTS.md "$target/CLAUDE.md"
 
 while IFS= read -r -d '' file; do
@@ -135,11 +144,11 @@ refresh_index_links() {
         { print }
         END { for (i = 1; i <= n; i++) if (!(order[i] in seen)) print entry[order[i]] }
     ' "$src" "$dst" > "$new"
-    if ! cmp -s "$new" "$dst"; then
+    if cmp -s "$new" "$dst"; then
+        kept=$((kept + 1))
+    elif ! skip_protected "$dst"; then
         install -m "$(stat -c %a "$dst")" "$new" "$dst"
         refreshed=$((refreshed + 1)); echo "refreshed links in $dst"
-    else
-        kept=$((kept + 1))
     fi
     rm -f "$new"
 }
@@ -150,7 +159,7 @@ if [[ $update == true ]]; then
     done
 fi
 
-echo "== $created created, $refreshed refreshed, $kept unchanged, $differs differ"
+echo "== $created created, $refreshed refreshed, $kept unchanged, $differs differ, $protected protected"
 
 if [[ $use_git == true ]]; then
     [[ -d $target/.git ]] || { git init -q "$target"; echo "git init  $target"; }

@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """Run one pinned sysop script from an operator's terminal on the target."""
 
 import argparse
@@ -27,6 +27,10 @@ ROUTE_LIMIT = 65536
 DELIVERY_LIMIT = 131072
 DELIVERY_TIMEOUT = 2
 SESSION = re.compile(rb'''^SESSION_ID=(?:(['"])([A-Za-z0-9][A-Za-z0-9_.-]{0,254})\1|([A-Za-z0-9][A-Za-z0-9_.-]{0,254}))[ \t]*(?:#.*)?$''')
+# Fixed on purpose: an environment override would let any process of the user
+# swap the sudo that asks for the password or the repository root runs git in.
+SUDO = "/usr/bin/sudo"
+ETC = "/etc"
 ROOT_RUNNER = r'''
 set -u
 script=$1 etc_dir=$2 expected=$3 marker=$4
@@ -748,10 +752,10 @@ class Project:
         logs.mkdir(exist_ok=True)
         log = logs / f"{stamp}-{script}.log"
         marker = "sysop-sudo-start-" + uuid.uuid4().hex
-        etc = Path(os.environ.get("SYSOP_ETC_DIR", "/etc")).resolve()
-        command = [os.environ.get("SUDO_BIN", "sudo"), *(["-n"] if args.non_interactive else []),
+        # -k: neither use a cached sudo authentication nor create one.
+        command = [SUDO, "-k", *(["-n"] if args.non_interactive else []),
                    "--", "/bin/bash", "-c", ROOT_RUNNER,
-                   "sysop-root", script, str(etc), digest, marker, *options]
+                   "sysop-root", script, ETC, digest, marker, *options]
         if args.undo:
             record = [stamp, action, original, name, commit, blob, "-", sid or "-"]
         else:
@@ -859,7 +863,7 @@ def main():
     mode.add_argument("--record-interrupted", action="store_true",
                       help="record a root run whose result was lost, after checking its log; does not invoke sudo")
     parser.add_argument("script", nargs="?", help="script basename (default: newest script owned by you)")
-    parser.add_argument("--non-interactive", action="store_true", help="use sudo -n after terminal confirmation")
+    parser.add_argument("--non-interactive", action="store_true", help="use sudo -n after terminal confirmation; needs a NOPASSWD sudo policy")
     args = parser.parse_args()
     if args.script is not None and (args.undo or args.list or args.record_interrupted):
         parser.error("--undo, --list and --record-interrupted do not take a script name")

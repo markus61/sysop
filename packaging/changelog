@@ -1,3 +1,20 @@
+sysop (0.2.12) unstable; urgency=medium
+
+  * sysop-init --update: keep and report write-protected files again instead of
+    aborting before the remaining files are refreshed.
+
+ -- sysop maintainers <root@localhost>  Mon, 28 Dec 2026 18:18:06 +0100
+
+sysop (0.2.11) unstable; urgency=medium
+
+  * Always run /usr/bin/sudo with -k and record /etc; ignore SUDO_BIN and
+    SYSOP_ETC_DIR. Every root run now asks for authentication unless the sudo
+    policy says NOPASSWD, which --non-interactive therefore requires.
+  * Start sysop-sudo with /usr/bin/python3 -I, ignoring PATH, PYTHONPATH and
+    user site packages.
+
+ -- sysop maintainers <root@localhost>  Mon, 28 Dec 2026 18:11:58 +0100
+
 sysop (0.2.10) unstable; urgency=medium
 
   * Record interrupted root runs so --undo selects the right script. If the

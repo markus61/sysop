@@ -115,7 +115,7 @@ payloads can coexist and be removed independently.
 | Path | Content |
 |------|---------|
 | `bin/sysop` | The wrapper. Settings by environment: `SYSOP_PATH` (or `--sysop-path`), `OKF_BUNDLE`, `SYSOP_STATE_DIR`, `SYSOP_SCRIPTS_DIR`, `PI_BIN`. |
-| `bin/sysop-sudo` | Target-side runner. Shares the project and state settings above; accepts `SUDO_BIN` and `SYSOP_ETC_DIR` for fixtures. |
+| `bin/sysop-sudo` | Target-side runner. Shares the project and state settings above; always uses `/usr/bin/sudo` and `/etc`; tests replace them in-process. |
 | `bin/sysop-init` | Creates and updates a project (`--update`, `--no-register`, `--no-git`). |
 | `bin/kb` | The bundle reader and checker, installed system-wide next to `sysop`. |
 | `share/sysop/project/` | `AGENTS.md`, `INIT.md`, `Makefile`, the pre-commit hook, `scripts/README.md`. |
@@ -146,8 +146,10 @@ ssh -t server-01 'sysop-sudo --sysop-path "$HOME/src/localhost" fix-network.sh'
 Apply and undo show the machine, action, script name and SHA-256, undo status,
 files to commit, current apply count, and route availability. Enter `d` to show
 the pinned script and changes. Confirm with `y` or `yes`; the default is no,
-and input typed before the prompt is discarded. Sudo may ask for authentication
-separately. `--non-interactive` only adds `sudo -n`; it does not skip terminal
+and input typed before the prompt is discarded. Sudo asks for
+authentication on every run (`sudo -k`) unless its policy says `NOPASSWD`; a
+cached login is not used, and the run does not create one. `--non-interactive` only adds
+`sudo -n`, so it needs a `NOPASSWD` policy; it does not skip terminal
 confirmation. With no script name, the runner picks the newest eligible script
 owned by you. `--list` needs no confirmation. The old `sysop --sudo` command
 now prints migration guidance; the signed approval extension is retired.

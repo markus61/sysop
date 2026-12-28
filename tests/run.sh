@@ -114,6 +114,23 @@ check "--update refreshes shipped index links and keeps local entries" bash -c '
     ! grep -Fq "sysop --sudo" "$1/documentation/index.md" "$1/agents/index.md"
 ' _ "$project/bundle"
 
+# Locked files are kept, reported, and do not stop the rest of the update.
+if [[ $EUID -ne 0 ]]; then
+    locked="$project/bundle/agents/index.md" locked_managed="$project/bundle/agents/sysop.md"
+    cp -p "$locked" "$tmp/index.keep"
+    echo 'locked edit' > "$locked"; echo 'locked edit' > "$locked_managed"
+    echo 'unlocked edit' >> "$project/INIT.md"
+    chmod 444 "$locked" "$locked_managed"
+    check "--update succeeds with write-protected files" bash -c '"$1" --update "$2" > "$3" 2>&1' _ "$root/bin/sysop-init" "$project" "$tmp/locked.log"
+    check "--update keeps and reports write-protected files" bash -c '
+        [[ $(cat "$1") == "locked edit" && $(cat "$2") == "locked edit" ]] &&
+        ! grep -q "unlocked edit" "$3/INIT.md" &&
+        grep -Fq "protected $1" "$4" && grep -Fq "protected $2" "$4" && grep -Fq "2 protected" "$4"
+    ' _ "$locked" "$locked_managed" "$project" "$tmp/locked.log"
+    chmod 644 "$locked" "$locked_managed"
+    cp -p "$tmp/index.keep" "$locked"
+    "$root/bin/sysop-init" --update "$project" >/dev/null 2>&1
+fi
 check "--update restores shipped deprecations and preserves their index" bash -c '
     test -f "$1/documentation/deprecations/opencode.md" &&
     ! grep -q "local edit" "$1/documentation/deprecations/okn.md" &&

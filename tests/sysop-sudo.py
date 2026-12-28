@@ -18,9 +18,8 @@ import threading
 import time
 
 RUNNER = Path(__file__).resolve().parents[1] / "bin/sysop-sudo"
-# In root CI, bypass only the normal-user precondition inside this fixture.
-CLI = [str(RUNNER)] if os.getuid() else [sys.executable, "-c",
-    "import runpy, os, sys; os.geteuid = lambda: 1000; sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')", str(RUNNER)]
+FIXTURE = Path(__file__).resolve().with_name("sysop-sudo-fixture.py")
+CLI = [sys.executable, str(FIXTURE)]
 
 
 def terminal(env, args=(), answer=b"yes\n", before=None, prefix=()):
@@ -115,8 +114,10 @@ with tempfile.TemporaryDirectory() as tmp:
     etc.mkdir()
     fixture_sudo.write_text(f'''#!/usr/bin/env bash
 set -eu
-printf '%s\\n' "$1" >> {shlex.quote(str(calls))}
+printf '%s\\n' "$1 $2" >> {shlex.quote(str(calls))}
 [[ ${{DENY_SUDO:-}} != 1 ]] || exit 1
+[[ $1 == -k ]] || exit 98
+shift
 if [[ $1 == -n ]]; then shift; fi
 [[ $1 == -- && $2 == /bin/bash && $3 == -c ]] || exit 99
 # Run only our fixture scripts, as the test user.
@@ -125,7 +126,7 @@ exec "$2" -c "$runner" "${{@:5}}"
 ''')
     fixture_sudo.chmod(0o755)
     env = dict(os.environ, HOME=str(home), SYSOP_PATH=str(project), SYSOP_STATE_DIR=str(state),
-               SYSOP_ETC_DIR=str(etc), SUDO_BIN=str(fixture_sudo), PI_BIN="nonexistent-pi",
+               FIXTURE_ETC=str(etc), FIXTURE_SUDO=str(fixture_sudo), PI_BIN="nonexistent-pi",
                OKF_BUNDLE=str(project / "bundle"), SYSOP_SCRIPTS_DIR=str(scripts),
                GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.net",
                GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.net")
@@ -212,7 +213,7 @@ exec "$2" -c "$runner" "${{@:5}}"
     status, summary = terminal(env, ("demo", "--non-interactive"), before=change_after_pinning)
     assert status == 3 and "result queued" in summary and "UNIQUE-SCRIPT-TEXT" not in summary, (status, summary)
     assert "Machine:" in summary and "Script:     demo" in summary and "Run count:  0" in summary, summary
-    assert calls.read_text() == "-n\n" and "runs: 1" in resolution.read_text()
+    assert calls.read_text() == "-k -n\n" and "runs: 1" in resolution.read_text()
     assert git("diff", "--cached", "--name-only") == "unrelated\n"
     events = routes / "outbox"
     event = json.loads(next(events.glob("*.json")).read_text())
@@ -266,6 +267,21 @@ exec "$2" -c "$runner" "${{@:5}}"
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         status, summary = terminal(env, ("demo",))
         assert status and "another privileged run is active" in summary and "[y/N]" not in summary, summary
+
+    # The shipped runner takes neither modules nor root-relevant paths from
+    # the environment.
+    source = RUNNER.read_text()
+    assert source.startswith("#!/usr/bin/python3 -I\n")
+    assert '\nSUDO = "/usr/bin/sudo"\n' in source and '\nETC = "/etc"\n' in source
+    assert "SUDO_BIN" not in source and "SYSOP_ETC_DIR" not in source
+    planted = base / "planted"
+    planted.mkdir()
+    (planted / "argparse.py").write_text("raise SystemExit('PLANTED MODULE')\n")
+    (planted / "python3").write_text("#!/bin/sh\necho PLANTED PYTHON\n")
+    (planted / "python3").chmod(0o755)
+    listed = sp.run([str(RUNNER), "--list"], text=True, capture_output=True,
+                    env=dict(env, PYTHONPATH=str(planted), PATH=f"{planted}:{env['PATH']}"))
+    assert listed.returncode == 0 and "PLANTED" not in listed.stdout + listed.stderr, listed
 
     # --- reviewed snapshot, interruption and undo safety ---
     PROMPT = b"[y/N] "

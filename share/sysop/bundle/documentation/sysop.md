@@ -50,8 +50,8 @@ not a full sandbox: access your account already has remains available.[^script][
 | Project directory (`AGENTS.md`, `scripts/`, `bundle/`) | `/usr/local/share/sysop` | `SYSOP_PATH`, flag `--sysop-path DIR` (flag wins). Set explicitly for the project created by `sysop-init`; the wrapper does not read its per-account project registration. |
 | Bundle | `$SYSOP_PATH/bundle` | `OKF_BUNDLE` (directory only, resolved relative to the caller's working directory; no registry keys). `sysop` exports it for the agent. |
 | Scripts directory | `scripts/` of the project (inside the project's git repository) | `SYSOP_SCRIPTS_DIR` (the old name `SYSOP_SCRIPTS_REPO` still works) |
-| `sudo` command | `sudo` | `SUDO_BIN` |
-| `/etc` directory (for the record) | `/etc` | `SYSOP_ETC_DIR` |
+| `sudo` command | `/usr/bin/sudo` | none, fixed |
+| `/etc` directory (for the record) | `/etc` | none, fixed |
 | State directory | `~/.local/state/sysop` | `SYSOP_STATE_DIR`, else `XDG_STATE_HOME` |
 
 Project, scripts, state and executable paths are normalized before directory
@@ -70,7 +70,7 @@ The overrides also support fixture repositories and test stubs.
 | `sysop-sudo --undo` | Runs the undo of the last outstanding undoable apply. |
 | `sysop-sudo --record-interrupted` | Records a root run whose result was lost, after you checked its log. Does not run a script or sudo. |
 | `sysop-sudo --list` | Lists scripts with undo or read-only status; no terminal required. |
-| `sysop-sudo --non-interactive <script>` | Still requires terminal confirmation; uses `sudo -n` afterward. |
+| `sysop-sudo --non-interactive <script>` | Still requires terminal confirmation; uses `sudo -n` afterward, which needs a `NOPASSWD` policy. |
 | `sysop --session-id ID "<prompt>"` | Uses an exact Pi session ID, creating the session if absent. |
 | `sysop --fork ID "<prompt>"` | Forks an existing Pi session. |
 | `sysop --help`, `sysop --version` | Wrapper metadata; does not require Pi or a project. |
@@ -110,6 +110,10 @@ Replace `fix-network.sh` with the basename in the handoff.
    The root runner checks the archive digest before extracting and runs the
    Bash script with stdin from `/dev/null`. `--non-interactive` makes sudo
    use `-n` but does not bypass the runner's terminal confirmation.[^runner]
+4. The runner always calls `/usr/bin/sudo -k`: a cached login is not used and
+   the run does not create one, so sudo asks every time unless its policy says
+   `NOPASSWD`. `SUDO_BIN` and `SYSOP_ETC_DIR` are no longer read. This does not
+   protect an account whose shell setup is already compromised.[^runner]
 
 # Results and undo
 
