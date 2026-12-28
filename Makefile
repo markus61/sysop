@@ -1,27 +1,28 @@
-# sysop: a helper package for system administration with an AI agent on
-# Debian-based machines. See README.md.
+# Bundle distribution: remote tools and templates. Agent distribution: Pi delivery.
 PREFIX  ?= /usr/local
 DESTDIR ?=
 VERSION := $(shell cat share/sysop/VERSION)
 BINDIR  := $(DESTDIR)$(PREFIX)/bin
-# /usr/local/share/sysop is a longstanding default machine project, not payload.
+# /usr/local/share/sysop is a longstanding machine project, not payload.
 PAYLOAD := $(if $(filter /usr/local,$(abspath $(PREFIX))),sysop-package,sysop)
 DATADIR := $(DESTDIR)$(PREFIX)/share/$(PAYLOAD)
-DEBROOT := build/deb/sysop_$(VERSION)_all
-SHELLS  := bin/sysop bin/sysop-init bin/kb share/sysop/project/.githooks/pre-commit tests/run.sh tests/pi-wrapper.sh tests/kb.sh
+AGENTDIR := $(DESTDIR)$(PREFIX)/share/sysop-agent
+SHELLS := bin/sysop bin/sysop-init bin/sysop-agent-install bin/kb share/sysop/project/.githooks/pre-commit tests/run.sh tests/pi-wrapper.sh tests/kb.sh tests/distributions.sh
 
-.PHONY: help check test doctor install uninstall dist deb clean
+.PHONY: help check test doctor install install-bundle install-agent agent uninstall uninstall-bundle uninstall-agent dist dist-bundle dist-agent deb deb-bundle deb-agent clean
 
 help:
 	@printf '%s\n' \
-		'make check      Syntax-check every shell script, then run make test' \
-		'make test       Smoke test: create a project in a temp HOME and verify it' \
-		'make doctor     Show which tools sysop needs are installed' \
-		'make install    Install sysop, sysop-sudo, sysop-init, kb and the payload to $$(PREFIX) (default /usr/local; DESTDIR honoured)' \
-		'make uninstall  Remove what install put there' \
-		'make deb        Build dist/sysop_$(VERSION)_all.deb (needs dpkg-deb)' \
-		'make dist       Build dist/sysop-$(VERSION).tar.gz from the committed files' \
-		'make clean      Remove build/ and dist/'
+		'make check          Syntax-check shell scripts and run tests' \
+		'make test           Run smoke and integration tests' \
+		'make doctor         Check runtime tools and bundled OKF scripts' \
+		'make install        Alias for install-bundle (remote tools; PREFIX/DESTDIR honoured)' \
+		'make install-agent  Install the Pi delivery payload and sysop-agent-install command' \
+		'make agent          Check Pi and enable/update delivery for this user (no sudo)' \
+		'make uninstall      Remove bundle tools (uninstall-agent removes agent payload)' \
+		'make deb            Build sysop-bundle and sysop-agent Debian packages' \
+		'make dist           Build separate bundle and agent tarballs from current files' \
+		'make clean          Remove build/ and dist/'
 
 check:
 	@for f in $(SHELLS); do bash -n "$$f" || exit 1; done
@@ -32,6 +33,7 @@ check:
 
 test:
 	@bash tests/run.sh
+	@bash tests/distributions.sh
 
 doctor:
 	@for t in bash git make jq kb "$${PI_BIN:-pi}" sudo ssh flock setpriv python3 etckeeper dpkg-deb; do \
@@ -39,51 +41,70 @@ doctor:
 		else printf '  missing  %s\n' "$$t"; fi; done
 	@if python3 -c 'import sys, yaml; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then \
 		echo '  ok       Python 3.9+ with PyYAML'; else echo '  missing  Python 3.9+ with PyYAML'; fi
-	@validator="$${OKF_VALIDATOR:-$$HOME/.agents/skills/okf-generate/scripts/validate.py}"; \
-		if test -r "$$validator"; then printf '  ok       %s\n' "$$validator"; else printf '  missing  %s\n' "$$validator"; fi
-	@scanner="$${OKF_SCANNER:-$$HOME/.agents/skills/okf-consume/scripts/scan.py}"; \
-		if test -r "$$scanner"; then printf '  ok       %s\n' "$$scanner"; else printf '  missing  %s\n' "$$scanner"; fi
-	@echo "Runtime: Pi (pi on PATH or PI_BIN) with caller credentials, jq, flock and setpriv (util-linux)."
-	@echo "Bundle tooling: git, make, kb, Python 3.9+ with PyYAML, the OKF scanner and validator."
-	@echo "Target root runs: Python 3.9+, git, bash and sudo. Optional: etckeeper. Package builds: dpkg-deb."
+	@for script in "$${OKF_VALIDATOR:-$(CURDIR)/share/sysop/okf/validate.py}" "$${OKF_SCANNER:-$(CURDIR)/share/sysop/okf/scan.py}"; do \
+		if test -r "$$script"; then printf '  ok       %s\n' "$$script"; else printf '  missing  %s\n' "$$script"; fi; done
+	@echo 'Bundle: Python 3.9+ with PyYAML, git, make, jq, bash, sudo and util-linux. OKF scripts included.'
+	@echo 'Agent: install Pi separately and configure credentials as your user; run make agent without sudo.'
+	@echo 'Remote execution, bundle creation and validation do not require Pi.'
 
-install:
+install: install-bundle
+install-bundle:
 	install -d $(BINDIR) $(DATADIR)
 	install -m 755 bin/sysop bin/sysop-sudo bin/sysop-init bin/kb $(BINDIR)/
-	cp -a share/sysop/. $(DATADIR)/
+	cp -a share/sysop/project share/sysop/bundle share/sysop/okf share/sysop/VERSION $(DATADIR)/
 	# Remove retired payload files on upgrades, never installed system services.
-	rm -f $(DATADIR)/systemd/sysop-opencode.service $(DATADIR)/project/opencode.jsonc.in $(DATADIR)/bundle/agents/opencode.md $(DATADIR)/pi/sysop-approval.ts
-	@rmdir "$(DATADIR)/systemd" 2>/dev/null || true
+	rm -f $(DATADIR)/systemd/sysop-opencode.service $(DATADIR)/project/opencode.jsonc.in $(DATADIR)/bundle/agents/opencode.md $(DATADIR)/pi/sysop-approval.ts $(DATADIR)/pi/sysop-delivery.ts
+	@rmdir "$(DATADIR)/systemd" "$(DATADIR)/pi" 2>/dev/null || true
 ifeq ($(DESTDIR),)
 	@echo 'New project? Run "$(PREFIX)/bin/sysop-init" ~/src/localhost as its owner.'
 	@echo 'Existing project? Save local changes, then run "$(PREFIX)/bin/sysop-init" --update /path/to/project as its owner (not with sudo).'
 endif
 
-uninstall:
+install-agent:
+	install -d $(BINDIR) $(AGENTDIR)/pi
+	install -m 755 bin/sysop-agent-install $(BINDIR)/
+	install -m 644 share/sysop/pi/sysop-delivery.ts $(AGENTDIR)/pi/
+	install -m 644 share/sysop/VERSION $(AGENTDIR)/
+	@echo 'As your Pi user (without sudo), run "$(PREFIX)/bin/sysop-agent-install" to check Pi and enable/update delivery.'
+
+agent:
+	@bin/sysop-agent-install
+
+uninstall: uninstall-bundle
+uninstall-bundle:
 	rm -f $(BINDIR)/sysop $(BINDIR)/sysop-sudo $(BINDIR)/sysop-init $(BINDIR)/kb
 	rm -rf $(DATADIR)
 
-dist:
-	@git diff --quiet HEAD -- . || echo "warning: uncommitted changes are not in the tarball"
-	mkdir -p dist
-	git archive --prefix=sysop-$(VERSION)/ -o dist/sysop-$(VERSION).tar.gz HEAD
-	@echo dist/sysop-$(VERSION).tar.gz
+uninstall-agent:
+	rm -f $(BINDIR)/sysop-agent-install
+	rm -rf $(AGENTDIR)
+	@echo 'User extension copies remain; remove ~/.pi/agent/extensions/sysop-delivery.ts separately if desired.'
 
-deb:
-	rm -rf $(DEBROOT)
-	$(MAKE) --no-print-directory install DESTDIR=$(CURDIR)/$(DEBROOT) PREFIX=/usr
-	install -d -m 755 $(DEBROOT)/DEBIAN $(DEBROOT)/usr/share/doc/sysop
-	sed 's/@VERSION@/$(VERSION)/' packaging/control.in > $(DEBROOT)/DEBIAN/control
-	install -m 755 packaging/postinst $(DEBROOT)/DEBIAN/postinst
-	gzip -n -9c packaging/changelog > $(DEBROOT)/usr/share/doc/sysop/changelog.gz
-	cd $(DEBROOT) && find usr -type f -print0 | LC_ALL=C sort -z | xargs -0 md5sum > DEBIAN/md5sums
-	find $(DEBROOT) -type d -exec chmod 755 {} +
-	find $(DEBROOT) -type f ! -perm /111 -exec chmod 644 {} +
-	find $(DEBROOT) -type f -perm /111 -exec chmod 755 {} +
+dist: dist-bundle dist-agent
+dist-bundle dist-agent:
+	rm -rf build/$@
+	$(MAKE) --no-print-directory install-$(patsubst dist-%,%,$@) DESTDIR=$(CURDIR)/build/$@ PREFIX=/usr
+	cp packaging/distribution.mk build/$@/usr/Makefile
+	cp README.md build/$@/usr/README.md
 	mkdir -p dist
-	# Older dpkg releases cannot unpack zstd-compressed package members.
-	dpkg-deb -Zgzip --root-owner-group --build $(DEBROOT) dist/sysop_$(VERSION)_all.deb
-	@echo dist/sysop_$(VERSION)_all.deb
+	tar -czf dist/sysop-$(patsubst dist-%,%,$@)-$(VERSION).tar.gz --transform='s,^usr,sysop-$(patsubst dist-%,%,$@)-$(VERSION),' -C build/$@ usr
+	@echo dist/sysop-$(patsubst dist-%,%,$@)-$(VERSION).tar.gz
+
+deb: deb-bundle deb-agent
+deb-bundle deb-agent:
+	rm -rf build/$@
+	$(MAKE) --no-print-directory install-$(patsubst deb-%,%,$@) DESTDIR=$(CURDIR)/build/$@ PREFIX=/usr
+	install -d -m 755 build/$@/DEBIAN build/$@/usr/share/doc/sysop-$(patsubst deb-%,%,$@)
+	sed 's/@VERSION@/$(VERSION)/g' packaging/control-$(patsubst deb-%,%,$@).in > build/$@/DEBIAN/control
+	install -m 755 packaging/postinst-$(patsubst deb-%,%,$@) build/$@/DEBIAN/postinst
+	gzip -n -9c packaging/changelog > build/$@/usr/share/doc/sysop-$(patsubst deb-%,%,$@)/changelog.gz
+	cd build/$@ && find usr -type f -print0 | LC_ALL=C sort -z | xargs -0 md5sum > DEBIAN/md5sums
+	find build/$@ -type d -exec chmod 755 {} +
+	find build/$@ -type f ! -perm /111 -exec chmod 644 {} +
+	find build/$@ -type f -perm /111 -exec chmod 755 {} +
+	mkdir -p dist
+	dpkg-deb -Zgzip --root-owner-group --build build/$@ dist/sysop-$(patsubst deb-%,%,$@)_$(VERSION)_all.deb
+	@echo dist/sysop-$(patsubst deb-%,%,$@)_$(VERSION)_all.deb
 
 clean:
 	rm -rf build dist

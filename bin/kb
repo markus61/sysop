@@ -3,6 +3,11 @@
 set -euo pipefail
 
 BUNDLE="${OKF_BUNDLE:-${SYSOP_PATH:+$SYSOP_PATH/}bundle}"
+here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+share="$here/../share/sysop-package"
+[[ -d $share/okf ]] || share="$here/../share/sysop"
+OKF_SCANNER="${OKF_SCANNER:-$share/okf/scan.py}"
+OKF_VALIDATOR="${OKF_VALIDATOR:-$share/okf/validate.py}"
 
 usage() {
     cat <<'EOF'
@@ -36,8 +41,8 @@ For scripting use scan --json; it returns .concepts[], not search .sources[].
 Env:
   OKF_BUNDLE     Bundle directory (not a registry key). Default: $SYSOP_PATH/bundle
                  when SYSOP_PATH is set, otherwise ./bundle. Relative to the caller's cwd.
-  OKF_SCANNER    Default: $HOME/.agents/skills/okf-consume/scripts/scan.py
-  OKF_VALIDATOR  Default: $HOME/.agents/skills/okf-generate/scripts/validate.py
+  OKF_SCANNER    Override the bundled okf-consume scan.py.
+  OKF_VALIDATOR  Override the bundled okf-generate validate.py.
   AI_AGENT      Optional agent name for context.
 
 Examples:
@@ -74,8 +79,8 @@ read_file() {
 
 scan() {
     local scanner root
-    scanner="${OKF_SCANNER:-$HOME/.agents/skills/okf-consume/scripts/scan.py}"
-    [[ -r "$scanner" ]] || die "OKF scanner not found or unreadable: $scanner (install okf-consume or set OKF_SCANNER)"
+    scanner="$OKF_SCANNER"
+    [[ -r "$scanner" ]] || die "OKF scanner not found or unreadable: $scanner (reinstall sysop-bundle or set OKF_SCANNER)"
     root="$(bundle_root)" || return 1
     python3 -- "$scanner" "$root" "$@"
 }
@@ -194,7 +199,7 @@ case "$cmd" in
         ;;
     validate)
         [[ $# -eq 0 ]] || die "usage: kb validate"
-        validator="${OKF_VALIDATOR:-$HOME/.agents/skills/okf-generate/scripts/validate.py}"
+        validator="$OKF_VALIDATOR"
         [[ -r "$validator" ]] || die "OKF validator not found or unreadable: $validator (set OKF_VALIDATOR to its path)"
         root="$(bundle_root)"
         exec python3 -- "$validator" "$root"

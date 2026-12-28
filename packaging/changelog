@@ -1,3 +1,17 @@
+sysop (0.2.10) unstable; urgency=medium
+
+  * Record interrupted root runs so --undo selects the right script. If the
+    runner was killed, block apply and undo until --record-interrupted.
+  * Show the script hash, undo status and files to commit before confirmation;
+    "d" shows the pinned script and changes. Discard typeahead.
+  * Refuse change scripts without an undo, uncommitted data files that are not
+    in the snapshot, and unsupported shebang options. Honour supported ones.
+  * Split the package into sysop-bundle (replaces sysop) and sysop-agent, with
+    the OKF scanner and validator included in the bundle.
+  * Open Pi delivery backchannels to several SSH targets per session.
+
+ -- sysop maintainers <root@localhost>  Mon, 28 Dec 2026 18:00:55 +0100
+
 sysop (0.2.9) unstable; urgency=medium
 
   * Ship the opt-in Pi extension for live delivery of queued script results

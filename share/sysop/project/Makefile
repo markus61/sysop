@@ -1,5 +1,4 @@
 BUNDLE ?= bundle
-OKF_VALIDATOR ?= $(HOME)/.agents/skills/okf-generate/scripts/validate.py
 
 .PHONY: check validate hooks help
 
@@ -9,8 +8,7 @@ check: validate
 	@echo "kb helper syntax OK"
 
 validate:
-	@test -r "$(OKF_VALIDATOR)" || { echo "OKF validator not found or unreadable: $(OKF_VALIDATOR) (set OKF_VALIDATOR to its path)" >&2; exit 1; }
-	@python3 -- "$(OKF_VALIDATOR)" "$(BUNDLE)"
+	@root="$$(cd -- "$(BUNDLE)" && pwd)" && OKF_BUNDLE="$$root" $(if $(OKF_VALIDATOR),OKF_VALIDATOR="$(OKF_VALIDATOR)") kb validate
 
 hooks:
 	git config core.hooksPath .githooks

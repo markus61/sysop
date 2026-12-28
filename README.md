@@ -3,8 +3,12 @@
 A helper package for administering a Debian-based machine with an AI agent
 ([Pi](https://pi.dev)). It targets any Debian derivative (Debian,
 Ubuntu, Mint, Raspberry Pi OS, ...) that has `bash`, `git`, `jq`, `make` and
-`dpkg`. Pi and the OKF consumer/generator skills are installed separately; the `.deb`
-declares the APT dependencies, including Python and PyYAML.
+`dpkg`. The **bundle distribution** includes the OKF scanner and validator
+Python tools, templates, `sysop`, `sysop-init`, `sysop-sudo` and `kb`: everything
+needed on a remote apart from OS dependencies. The **agent distribution**
+contains `sysop-delivery` and a per-user installer that checks for Pi and
+installs or updates the extension. Pi itself is installed separately; it is
+not required on remotes. The bundle `.deb` declares Python and PyYAML dependencies.
 
 It gives every machine the same workflow:
 
@@ -27,8 +31,10 @@ belong to, and an agent writes them in that machine's project.
 
 ## Quick start
 
-    make doctor                      # which tools and skill scripts are missing
-    sudo make install                # sysop, sysop-sudo, sysop-init and kb into /usr/local/bin
+    make doctor                      # check runtime prerequisites
+    sudo make install-bundle         # remote tools + templates + OKF Python scripts
+    # On the agent host, after installing Pi separately:
+    make agent                       # check Pi and enable/update sysop-delivery (no sudo)
     sysop-init                       # project in ~/src/localhost
     cd ~/src/localhost && make check
     sysop "Follow INIT.md and document this machine"
@@ -41,11 +47,11 @@ Templates live in `/usr/local/share/sysop-package`, not in the default project
 `/usr/local/share/sysop`. The `.deb` installs in `/usr/bin`; use the source
 install above for `/usr/local/bin`.
 
-Before initializing a project, install Python 3.9+ with PyYAML and the
-`okf-generate` and `okf-consume` skills. Bundle validation runs
-`python3 "$HOME/.agents/skills/okf-generate/scripts/validate.py" <bundle-root>`.
-Set `OKF_VALIDATOR` if the script lives elsewhere. Discovery uses
-`$HOME/.agents/skills/okf-consume/scripts/scan.py` (override with `OKF_SCANNER`).
+Before initializing a project, install Python 3.9+ with PyYAML. Bundle
+validation (`kb validate`, project `make validate`) and discovery (`kb scan`)
+use the bundled `okf-generate` validator and `okf-consume` scanner in the
+payload's `okf/` directory. No separate skill installation is required.
+`OKF_VALIDATOR` and `OKF_SCANNER` override those scripts explicitly.
 Pi reads bundle Markdown directly and uses `kb scan --grep "<text>"` when it
 needs to discover files. Sysop points the agent at the `kb` next to the resolved
 wrapper, so stale PATH entries do not take precedence. For manual shell use,
@@ -80,6 +86,30 @@ Details, requirements, system-wide and `.deb` installs, update and uninstall:
 [`share/sysop/bundle/documentation/install.md`](share/sysop/bundle/documentation/install.md)
 (`sysop-init` copies it into every project as `bundle/documentation/install.md`).
 
+## Distributions
+
+`make dist` produces `dist/sysop-bundle-<version>.tar.gz` and
+`dist/sysop-agent-<version>.tar.gz` from the current checkout, including local
+changes. Extract the desired archive and run `make install` (optionally with
+`PREFIX` and `DESTDIR`). On the agent host, run `make agent` from its archive,
+or the installed `sysop-agent-install`, as your Pi user **without sudo**.
+It checks `${PI_BIN:-pi} --version` and copies/updates the extension under
+`${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/extensions/`. Use `/reload` in live Pi.
+The installer does not install or update Pi itself.
+
+`make deb` produces `sysop-bundle_<version>_all.deb` and
+`sysop-agent_<version>_all.deb`; individual `dist-bundle`, `dist-agent`,
+`deb-bundle`, and `deb-agent` targets are available. Install only the bundle on
+remotes. The agent package has no bundle dependency. Debian and source payload
+installation never changes user homes: after each agent package update run
+`sysop-agent-install` as your Pi user to activate the new extension.
+
+`make install`/`make uninstall` remain aliases for the bundle targets.
+`sudo make install-agent` installs the agent payload and installer system-wide;
+then run `sysop-agent-install` without sudo. `make uninstall-agent` removes
+that payload but leaves the user's extension copy intact. Bundle and agent
+payloads can coexist and be removed independently.
+
 ## Layout
 
 | Path | Content |
@@ -92,7 +122,9 @@ Details, requirements, system-wide and `.deb` installs, update and uninstall:
 | `share/sysop/bundle/` | Skeleton bundle: router, stub `localhost.md`, agent rules (`sysop`), empty indexes for users, findings and resolutions, and the documentation pages (`install`, `kb`, legacy `okn`, `sysop`), including `documentation/deprecations/` in every bundle. OpenCode and `okn` are deprecated; sysop no longer invokes or requires either tool. |
 | `share/sysop/VERSION` | Package version. |
 | `tests/run.sh`, `tests/kb.sh`, `tests/pi-wrapper.sh` | Smoke, filesystem/scanner and Pi integration tests (`make test`) using temporary state and mock agents and checks that agent runs never switch accounts. |
-| `packaging/control.in` | Debian control file for `make deb`. |
+| `bin/sysop-agent-install` | Checks Pi and installs/updates delivery for the calling user. |
+| `share/sysop/okf/` | Vendored scanner, validator and Apache-2.0 license. |
+| `packaging/control-{bundle,agent}.in` | Independent Debian package definitions. |
 
 ## Portability
 
@@ -111,9 +143,10 @@ sysop-sudo --sysop-path ~/src/localhost --list
 ssh -t server-01 'sysop-sudo --sysop-path "$HOME/src/localhost" fix-network.sh'
 ```
 
-Apply and undo show the machine, action, script name, current apply count,
-and route availability—not the script contents. Review the script separately.
-Confirm with `y` or `yes`; the default is no. Sudo may ask for authentication
+Apply and undo show the machine, action, script name and SHA-256, undo status,
+files to commit, current apply count, and route availability. Enter `d` to show
+the pinned script and changes. Confirm with `y` or `yes`; the default is no,
+and input typed before the prompt is discarded. Sudo may ask for authentication
 separately. `--non-interactive` only adds `sudo -n`; it does not skip terminal
 confirmation. With no script name, the runner picks the newest eligible script
 owned by you. `--list` needs no confirmation. The old `sysop --sudo` command
@@ -122,6 +155,13 @@ now prints migration guidance; the signed approval extension is retired.
 Output and exit status go into the target's private state directory (default
 `~/.local/state/sysop`). An apply that starts counts even if the script fails;
 a sudo denial does not count. Undo uses the applied commit on its first attempt.
+
+The runner refuses a change script without an `.undo`, data files in the scripts
+directory that differ from the snapshot (commit them first), and shebang options
+it cannot pass on to Bash. After Ctrl-C or a lost connection it waits for the
+root run to end and records it. If the runner itself was killed, apply and undo
+stop until you have checked the log and run
+`sysop-sudo --sysop-path <project> --record-interrupted` (no sudo, no script run).
 
 ### Pi result route (target-side interface)
 
@@ -155,18 +195,20 @@ the target log.
 ### Deliver results into a running Pi session (opt-in)
 
 Load `share/sysop/pi/sysop-delivery.ts` from this checkout with `pi -e`, or
-install the packaged extension into your Pi user extensions directory and
-reload the live session. For an existing session, use Pi's `/reload` after
-installing the extension, where the client supports it. The default local
-package installs the file at
-`/usr/local/share/sysop-package/pi/sysop-delivery.ts`; the Debian package
-installs it at `/usr/share/sysop/pi/sysop-delivery.ts`. Package installation
-does not enable it. For example, on a default local install:
+use the agent distribution's installer and reload the live session:
 
 ```sh
-mkdir -p ~/.pi/agent/extensions
-ln -s /usr/local/share/sysop-package/pi/sysop-delivery.ts ~/.pi/agent/extensions/sysop-delivery.ts
+make agent                       # from checkout or agent tarball, without sudo
+# Or after installing sysop-agent:
+sysop-agent-install              # without sudo; checks Pi and copies/updates delivery
 ```
+
+The agent payload lives at `$PREFIX/share/sysop-agent/pi/sysop-delivery.ts`
+(`/usr/share/sysop-agent/pi/sysop-delivery.ts` for Debian). The bundle
+distribution contains no extension. Payload installation alone does not enable
+it; the user installer does. In a running Pi session, use `/reload` where
+supported. Updates replace the user's extension copy, including older symlinks,
+without overwriting the symlink target.
 
 Keep the creating session open in Pi (TUI, Pi GUI, or RPC). The extension does not open
 a listener in the one-shot `sysop` wrapper. After `sysop-sudo` queues the result,
@@ -189,37 +231,51 @@ then reload the session.
 
 #### Over SSH
 
-To start forwarding automatically whenever a live Pi session is created or
-resumed, set these variables in the environment that launches Pi (or the Pi
-GUI host) with the delivery extension enabled:
+On the target, register the script's route as shown above. On the Pi
+workstation, add that route under `remotes` in the private
+`~/.sysop/pi-session` registry (file mode `0600`, directory mode `0700`). Keep
+existing local routes under `projects`. Key each remote by the destination
+you would use with `ssh <machine>` (a host alias or `user@host`), then by the
+**target's** canonical project path and the Pi session ID. The value is the
+route ID registered on that target:
 
-```sh
-export SYSOP_PI_SSH_TARGET=operator@server-01  # or an OpenSSH host alias
-export SYSOP_PI_SSH_REMOTE_HOME=/home/operator # absolute home on the target
-pi -e /path/to/sysop-delivery.ts                # use pi -c -e … to resume
+```json
+{
+  "version": 1,
+  "projects": {},
+  "remotes": {
+    "server-01": {
+      "/srv/machine-project": {"session-a": "session-a", "session-b": "session-b"}
+    },
+    "server-02": {
+      "/srv/machine-project": {"session-a": "session-a"}
+    }
+  }
+}
 ```
 
-The SSH account needs a private `~/.sysop` directory (mode `0700`),
-non-interactive SSH authentication with a known host key, and permission to
-use OpenSSH remote Unix-socket forwarding. Prepare the directory with
-`mkdir -m 700 ~/.sysop` if it doesn't already exist, or register a route as
-shown above. The extension opens the local socket first, then starts SSH.
-`/sysop-delivery` reports the forward and shows the
-`export SYSOP_PI_DELIVERY_SOCKET=...` line to run in the target shell. Use
-that shell to run `sysop-sudo` or retry delivery. The basename changes when
-the session is reopened; closing the session closes the tunnel. A failed
-forward is reported without disabling local delivery. After fixing the
-problem, reload the session to retry. One-shot `sysop` runs do not start a
+Here `session-a` opens a backchannel to both servers, while `session-b` opens
+its own backchannel to `server-01`. The SSH host key must already be trusted,
+authentication must work without prompts, and the server must allow OpenSSH
+remote Unix-socket forwarding. Use the same SSH account for delivery as for
+route registration. Use one alias per remote account for a given Pi session.
+Use the updated `sysop-sudo` on each target so it can discover the socket.
+
+With the extension enabled, start, resume, or `/reload` the live session.
+It discovers each target's home over SSH and opens the configured forwards
+in the background. The target's `sysop-sudo` finds the socket by session ID;
+no remote shell export is required. `/sysop-delivery` shows each destination's
+status. Closing Pi closes its forwards. If a forward fails, local delivery
+and other forwards remain available. Reload the session after fixing the
+problem, and retry queued results on the target with
+`sysop-sudo --deliver-pi-results`. One-shot `sysop` runs do not start a
 listener or SSH tunnel.
 
-For **either** automatic or manual forwarding, register the route on the
-target before running the script, and add the same
-`project → session_id → route_id` entry to the Pi host's private
-`~/.sysop/pi-session` registry (mode `0600`). The project key must be the
-**target's** canonical project path.
+#### Manual forwarding (legacy)
 
-To forward manually instead, use absolute paths and get `<local-pi-socket>`
-from `/sysop-delivery`:
+For a manual forward, register the route on the target and mirror the entry
+under `projects` (not `remotes`) in the workstation registry. Use absolute
+paths and get `<local-pi-socket>` from `/sysop-delivery`:
 
 ```sh
 ssh -t -o ExitOnForwardFailure=yes \
@@ -235,8 +291,10 @@ sysop-sudo --sysop-path /srv/machine-project fix-network.sh
 sysop-sudo --deliver-pi-results
 ```
 
-Keep the tunnel open during delivery. Forward only to a trusted SSH account;
-that account can submit results for explicitly registered routes.
+Keep the tunnel open during delivery. The older `SYSOP_PI_SSH_TARGET` and
+`SYSOP_PI_SSH_REMOTE_HOME` settings still open a legacy single forward and
+require the same socket export. Forward only to a trusted SSH account; that
+account can submit results for explicitly registered routes.
 
 ## Pi usage
 
@@ -269,8 +327,8 @@ precedence. To disable only `grep`, pass `--exclude-tools grep`.
 ## Development
 
     make check     # bash -n on every script, shellcheck if installed, then make test
-    make deb       # dist/sysop_<version>_all.deb
-    make dist      # dist/sysop-<version>.tar.gz of the committed files
+    make deb       # dist/sysop-{bundle,agent}_<version>_all.deb
+    make dist      # dist/sysop-{bundle,agent}-<version>.tar.gz (current files)
 
 `share/sysop/project` and `share/sysop/bundle` were taken from the project of
 the machine where the package was written, with every machine, user and path

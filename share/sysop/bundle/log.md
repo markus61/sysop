@@ -1,6 +1,8 @@
 # Directory Update Log
 
 ## @DATE@
+* **Safer root runs**: [sysop-sudo](documentation/sysop.md#terminal-confirmation) records interrupted runs so undo selects the right script, shows the pinned script and changes on request, and refuses missing undos, uncommitted data files and unsupported shebang options.
+* **Separate distributions**: The [bundle distribution](documentation/install.md) includes remote tools, templates and the OKF Python scanner and validator. The independent agent distribution checks Pi and installs/updates sysop-delivery for the calling user; package installation never changes user homes.
 * **Live Pi delivery**: The target runner sends queued results to the opt-in Pi extension. [Retry delivery](documentation/sysop.md#results-and-undo) without re-running a script.
 * **Package 0.2.8**: [Register Pi result routes](documentation/sysop.md#results-and-undo) as the target user without running the script or invoking sudo. The runner explains why an unconfigured route is unavailable.
 * **Install and update**: The default system-local install puts both commands in `/usr/local/bin` and keeps the packaged templates separate from the machine project. The [install guide](documentation/install.md) explains the owner-run update; the [workflow guide](documentation/sysop.md) documents terminal-only execution and how to return results to Pi.

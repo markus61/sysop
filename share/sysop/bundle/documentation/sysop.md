@@ -68,6 +68,7 @@ The overrides also support fixture repositories and test stubs.
 | `sysop --answer "<text>"` | Sends the text as the next message of the session sysop used last (`last-session`), or of `--session`. Fails without a previous session. |
 | `sysop-sudo [<script>]` | Applies a named script or the newest eligible Bash script owned by you. |
 | `sysop-sudo --undo` | Runs the undo of the last outstanding undoable apply. |
+| `sysop-sudo --record-interrupted` | Records a root run whose result was lost, after you checked its log. Does not run a script or sudo. |
 | `sysop-sudo --list` | Lists scripts with undo or read-only status; no terminal required. |
 | `sysop-sudo --non-interactive <script>` | Still requires terminal confirmation; uses `sudo -n` afterward. |
 | `sysop --session-id ID "<prompt>"` | Uses an exact Pi session ID, creating the session if absent. |
@@ -96,8 +97,14 @@ Replace `fix-network.sh` with the basename in the handoff.
 1. The runner resolves the script, checks its resolution, and pins the Git
    snapshot without changing the real index. The latest apply is selected
    for undo, using the undo from the applied commit on the first attempt.
-2. The prompt shows the executing machine, action, script name, current apply
-   count, and whether a Pi route is configured. It does not show script contents.
+   It refuses a change script without an `.undo`, unsupported shebang options,
+   and uncommitted data files in the scripts directory that are not part of the
+   snapshot. Other pending scripts are listed as not included, unless the
+   script mentions them by name; then it refuses too.
+2. The prompt shows the executing machine, action, script name, SHA-256, undo
+   status, files to commit, current apply count, and whether a Pi route is
+   configured. Enter `d` to show the pinned script and changes, with control
+   characters escaped. Input typed before the prompt is discarded.
    Only `y` or `yes` confirms. Declining does not stage, commit, or run anything.
 3. The runner commits the pinned changes as the caller, then uses `sudo`.
    The root runner checks the archive digest before extracting and runs the
@@ -111,6 +118,13 @@ record of `/etc` and package changes. Started applies increment `runs:` even if
 the script fails; a sudo denial or root setup failure is not counted. Successful
 undo marks the apply undone. If undo fails, the next attempt uses the current
 undo script. The ledger format is unchanged.[^runner]
+
+After Ctrl-C, SIGTERM or a lost connection, the runner waits for the root run to
+end and records its result. If the runner is killed or the machine crashes,
+`pending-run.json` remains in the state directory and blocks apply and undo.
+Check the run log, then use `sysop-sudo --record-interrupted` with the same
+project and state settings. It refuses while the root run is active, and records
+status 130 if the log has none. The run can then be undone as usual.[^runner]
 
 On the execution host, register the result route as your normal user before
 applying the script. Use the same project path for registration and apply:[^runner]
@@ -153,7 +167,8 @@ last session.[^script][^runner]
 # State (outside the bundle)
 
 The selected state directory contains `last-session`, `sessions/`,
-`pi-sessions/` (Pi JSONL conversations), `runs/`, `applied.tsv` and `agent.lock`.
+`pi-sessions/` (Pi JSONL conversations), `runs/`, `applied.tsv`, `agent.lock`
+and, only during or after an interrupted root run, `pending-run.json`.
 `flock` permits only one agent run per state directory, protecting script
 attribution. The last-session pointer is replaced atomically with mode 600;
 new state is private to the calling user. Existing state permissions are not

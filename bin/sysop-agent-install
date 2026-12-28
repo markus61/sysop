@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Enable or update sysop-delivery for the calling Pi user. Never run with sudo.
+set -euo pipefail
+
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+    echo 'Usage: sysop-agent-install (as your Pi user, without sudo; PI_BIN overrides pi)'
+    exit 0
+fi
+[[ $# == 0 ]] || { echo 'sysop-agent-install: unexpected arguments' >&2; exit 2; }
+[[ -z ${SUDO_USER:-} ]] || { echo 'sysop-agent-install: run as your Pi user, without sudo' >&2; exit 1; }
+pi_bin="${PI_BIN:-pi}"
+pi_path="$(command -v -- "$pi_bin")" || {
+    echo "sysop-agent-install: Pi not found: $pi_bin; install Pi from https://pi.dev or set PI_BIN" >&2
+    exit 1
+}
+[[ -f $pi_path && -x $pi_path ]] || { echo "sysop-agent-install: not a Pi executable: $pi_path" >&2; exit 1; }
+"$pi_path" --version
+here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+share="$here/../share/sysop-agent"
+[[ -f $share/pi/sysop-delivery.ts ]] || share="$here/../share/sysop"
+source="$share/pi/sysop-delivery.ts"
+[[ -r $source ]] || { echo "sysop-agent-install: extension not found: $source" >&2; exit 1; }
+# Pi's conventional user extension directory; respect its agent-dir override.
+destination="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/extensions"
+mkdir -p "$destination"
+# Replace a previous symlink without overwriting its target. Atomic replacement
+# also keeps a live Pi session from reading a partially copied extension.
+tmp="$(mktemp "$destination/.sysop-delivery.XXXXXX")"
+trap 'rm -f "$tmp"' EXIT
+install -m 644 "$source" "$tmp"
+mv -fT "$tmp" "$destination/sysop-delivery.ts"
+echo "Installed/updated $destination/sysop-delivery.ts"
+echo 'In a running Pi session, use /reload; otherwise start Pi normally.'

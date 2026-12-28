@@ -1,0 +1,12 @@
+Package: sysop-agent
+Version: @VERSION@
+Section: admin
+Priority: optional
+Architecture: all
+Depends: bash, coreutils
+Maintainer: sysop maintainers <root@localhost>
+Description: Pi sysop-delivery extension and per-user installer
+ Includes the delivery extension and sysop-agent-install, which checks an
+ existing Pi CLI and installs or updates the extension for the calling user.
+ Install Pi separately. Run sysop-agent-install without sudo after installing
+ or updating this package. Package installation never changes user homes.

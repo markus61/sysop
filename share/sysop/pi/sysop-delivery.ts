@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { setMaxListeners } from "node:events";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
@@ -59,7 +60,12 @@ function decode(data: Buffer, sessionId: string): Result {
   return e;
 }
 
-function verifyRoute(dir: string, e: Result) {
+function member(object: unknown, key: string): unknown {
+  return object && typeof object === "object" && !Array.isArray(object) && Object.hasOwn(object, key)
+    ? (object as Record<string, unknown>)[key] : undefined;
+}
+
+function loadRegistry(dir: string) {
   const fd = openSync(join(dir, "pi-session"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = fstatSync(fd);
@@ -75,11 +81,38 @@ function verifyRoute(dir: string, e: Result) {
     }
     if (size === buffer.length) throw new Error("route registry too large");
     const registry = JSON.parse(buffer.toString("utf8", 0, size));
-    if (registry?.version !== 1 || registry.projects?.[e.project]?.[e.session_id] !== e.route_id) {
-      throw new Error("unregistered project/session/route");
+    if (registry?.version !== 1 || !registry.projects || typeof registry.projects !== "object" || Array.isArray(registry.projects)) {
+      throw new Error("invalid version-1 route registry");
     }
+    return registry as { projects: unknown; remotes?: unknown };
   } finally {
     closeSync(fd);
+  }
+}
+
+function verifyRoute(dir: string, e: Result, target?: string) {
+  const registry = loadRegistry(dir);
+  const projects = target === undefined ? registry.projects : member(registry.remotes, target);
+  if (member(member(projects, e.project), e.session_id) !== e.route_id) {
+    throw new Error("unregistered project/session/route");
+  }
+}
+
+function configuredTargets(dir: string, sessionId: string): string[] {
+  try {
+    const { remotes } = loadRegistry(dir);
+    if (remotes === undefined) return [];
+    if (!remotes || typeof remotes !== "object" || Array.isArray(remotes)) throw new Error("invalid remotes map");
+    return Object.entries(remotes).filter(([, projects]) =>
+      projects && typeof projects === "object" && !Array.isArray(projects) &&
+      Object.entries(projects).some(([project, routes]) => {
+        const route = member(routes, sessionId);
+        return posix.isAbsolute(project) && typeof route === "string" && ID.test(route);
+      })
+    ).map(([target]) => target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
   }
 }
 
@@ -87,10 +120,11 @@ function verifyRoute(dir: string, e: Result) {
 const clean = (text: string) => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
   (c) => c === "\n" || c === "\t" ? c : "\uFFFD");
 
-function format(e: Result): string {
+function format(e: Result, target?: string): string {
   return [
     "sysop-sudo execution result (operator ran the command separately)",
     `Run: ${e.run_id} | Action: ${e.action} | Commit: ${e.commit}`,
+    ...(target === undefined ? [] : [`SSH destination: ${JSON.stringify(target)}`]),
     `Host: ${JSON.stringify(clean(e.machine))} | Script: ${JSON.stringify(clean(e.script))}`,
     `Project: ${JSON.stringify(clean(e.project))}`,
     `Script started: ${e.started ? "yes" : "no"} | Exit status: ${e.exit_status} | Run count: ${e.run_count ?? "unavailable"}`,
@@ -109,12 +143,53 @@ function reply(client: Socket, status: string, runId?: string) {
 
 const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
 
-function startForward(target: string, remoteHome: string, localPath: string) {
-  if (!target || target.startsWith("-") || /[\s\p{Cc}]/u.test(target)) {
-    throw new Error("SYSOP_PI_SSH_TARGET must be an SSH destination or alias");
+const sshOptions = ["-T", "-a", "-x", "-S", "none", "-o", "BatchMode=yes",
+  "-o", "StrictHostKeyChecking=yes", "-o", "ForkAfterAuthentication=no", "-o", "ExitOnForwardFailure=yes",
+  "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"];
+
+// Give neither SSH nor a configured jump host a controlling terminal or a
+// graphical prompt. The forward still has a private stdin pipe for shutdown.
+const sshProcess = () => ({ detached: true, env: { ...process.env, SSH_ASKPASS_REQUIRE: "never" } });
+
+function validateTarget(target: string) {
+  if (!target || target.startsWith("-") || /[\s\p{Cc}\p{Cf}]/u.test(target)) {
+    throw new Error("expected an SSH destination or alias");
   }
-  if (![remoteHome, localPath].every((path) => posix.isAbsolute(path) && !/[:\p{Cc}]/u.test(path))) {
-    throw new Error("SSH forwarding needs absolute Unix socket paths without colons or control characters");
+}
+
+const privateRemoteDir = (dir: string) => `test ! -L ${dir} && test -d ${dir} && ` +
+  `test "$(stat -c '%u:%a' -- ${dir})" = "$(id -u):700"`;
+
+async function discoverHome(target: string, signal: AbortSignal) {
+  validateTarget(target);
+  const command = `case "$HOME" in /*) cd -P "$HOME" || exit 1 ;; *) exit 1 ;; esac; ` +
+    `umask 077; mkdir -p -- .sysop && ${privateRemoteDir(".sysop")} || exit 1; pwd -P`;
+  return new Promise<string>((resolve, reject) => {
+    const child = spawn("ssh", [...sshOptions, "-n", "-o", "StdinNull=yes", "-o", "ClearAllForwardings=yes", target, command],
+      { ...sshProcess(), stdio: ["ignore", "pipe", "pipe"], signal, timeout: 15000 });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (text: string) => {
+      stdout += text;
+      if (stdout.length > 4096) {
+        stdout = "";
+        reject(new Error("SSH home discovery output is too large"));
+        child.kill();
+      }
+    });
+    child.stderr.setEncoding("utf8").on("data", (text: string) => { stderr = (stderr + text).slice(-2000); });
+    child.on("error", reject);
+    child.once("close", (status) => {
+      if (status === 0) resolve(stdout.replace(/\n$/, ""));
+      else reject(new Error(clean(stderr).trim() || "SSH home discovery failed; check the target's private ~/.sysop directory"));
+    });
+  });
+}
+
+function startForward(target: string, remoteHome: string, localPath: string, sessionId?: string) {
+  validateTarget(target);
+  if (![remoteHome, localPath].every((path) => posix.isAbsolute(path) && !/[:%\p{Cc}]/u.test(path))) {
+    throw new Error("SSH forwarding needs absolute Unix socket paths without colons, percent signs, or control characters");
   }
   // Use a fresh basename on each open so stale sockets cannot block a resume
   // and a second client cannot replace a live session's forward.
@@ -126,13 +201,23 @@ function startForward(target: string, remoteHome: string, localPath: string) {
   // Keep the command alive through stdin. On a normal shutdown it removes the
   // remote socket before exiting. ExitOnForwardFailure makes bind errors fatal.
   const readyLine = "sysop-forward-ready";
-  const command = `test ! -L ${quote(dir)} && ` +
-    `test "$(stat -c '%u:%a' -- ${quote(dir)})" = "$(id -u):700" && ` +
-    `test -S ${quote(path)} || exit 1; ` +
-    `printf '%s\\n' ${quote(readyLine)}; cat >/dev/null; rm -f -- ${quote(path)}`;
-  const child = spawn("ssh", ["-T", "-a", "-x", "-S", "none", "-o", "BatchMode=yes",
-    "-o", "ForkAfterAuthentication=no", "-o", "StdinNull=no", "-o", "ExitOnForwardFailure=yes",
-    "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", "-R", `${path}:${localPath}`, target, command]);
+  let command = `${privateRemoteDir(quote(dir))} && test -S ${quote(path)} || exit 1; `;
+  if (sessionId !== undefined) {
+    const record = quote(posix.join(dir, `pi-endpoint-${hash(sessionId).slice(0, 32)}`));
+    // Hold a per-session lease until cleanup. A second workstation (or a
+    // second SSH alias) cannot replace this session's active endpoint record.
+    command += `umask 077; path=${quote(path)}; record=${record}; tmp=; published=; ` +
+      `cleanup() { [ -z "$published" ] || rm -f -- "$record"; ` +
+      `[ -z "$tmp" ] || rm -f -- "$tmp"; rm -f -- "$path"; }; ` +
+      `trap cleanup 0; trap 'exit 1' HUP INT TERM; ` +
+      `lock="$record.lock"; test ! -L "$lock" && { test ! -e "$lock" || test -f "$lock"; } || exit 1; ` +
+      `exec 9>>"$lock"; flock -n 9 || { echo 'Pi endpoint already published for this session' >&2; exit 1; }; ` +
+      `tmp=$(mktemp -- ${quote(posix.join(dir, ".pi-endpoint.XXXXXXXX"))}) && ` +
+      `printf '%s\\n' ${quote(name)} > "$tmp" && mv -fT -- "$tmp" "$record" || exit 1; published=1; `;
+  }
+  command += `printf '%s\\n' ${quote(readyLine)}; cat >/dev/null`;
+  if (sessionId === undefined) command += `; rm -f -- ${quote(path)}`;
+  const child = spawn("ssh", [...sshOptions, "-o", "StdinNull=no", "-R", `${path}:${localPath}`, target, command], sshProcess());
   child.stdin.on("error", () => { /* An exited ssh may close stdin first. */ });
   let stderr = "";
   child.stderr.setEncoding("utf8").on("data", (text: string) => { stderr = (stderr + text).slice(-2000); });
@@ -163,12 +248,13 @@ async function stopForward({ child, closed }: { child: ChildProcessWithoutNullSt
 }
 
 export default function (pi: ExtensionAPI) {
-  let server: Server | undefined;
   let endpoint: string | undefined;
   let unavailable: string | undefined;
-  let forward: ReturnType<typeof startForward> | undefined;
-  let forwardStatus: string | undefined;
   let active: ExtensionContext | undefined;
+  let lifetime: AbortController | undefined;
+  const listeners = new Set<Server>();
+  const remoteTasks = new Set<Promise<void>>();
+  const forwardStatus = new Map<string, { text: string; failed?: boolean }>();
   const clients = new Set<Socket>();
   const pending = new Map<string, Pending>();
 
@@ -227,6 +313,132 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
+  async function openListener(dir: string, path: string, ctx: ExtensionContext, signal: AbortSignal, target?: string) {
+    const sessionId = ctx.sessionManager.getSessionId();
+    if (Buffer.byteLength(path) >= 108) throw new Error("Unix socket path is too long");
+    signal.throwIfAborted();
+    const listener = createServer({ allowHalfOpen: true }, (client) => {
+      if (active !== ctx || signal.aborted) { client.destroy(); return; }
+      clients.add(client);
+      client.on("error", () => client.destroy());
+      client.setTimeout(3000, () => client.destroy());
+      client.on("close", () => clients.delete(client));
+      let size = 0;
+      const chunks: Buffer[] = [];
+      client.on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > LIMIT) client.destroy();
+        else chunks.push(chunk);
+      });
+      client.on("end", () => {
+        if (active !== ctx || signal.aborted || client.destroyed) return;
+        try {
+          const existing = lstatSync(ctx.sessionManager.getSessionFile()!);
+          if (!existing.isFile()) throw new Error("Pi session is not persisted");
+          const data = Buffer.concat(chunks, size);
+          const e = decode(data, sessionId);
+          verifyRoute(dir, e, target);
+          const deliveryId = JSON.stringify(target === undefined
+            ? [e.machine, e.project, e.run_id] : [target, e.project, e.run_id, "ssh"]);
+          const digest = hash(data);
+          const saved = receipts(ctx).get(deliveryId);
+          if (saved !== undefined) {
+            if (saved === digest) confirm(ctx, client, e.run_id);
+            else reply(client, "rejected");
+            return;
+          }
+          const queued = pending.get(deliveryId);
+          if (queued) {
+            if (queued.digest !== digest) reply(client, "rejected");
+            else {
+              queued.clients.add(client);
+              client.on("close", () => queued.clients.delete(client));
+            }
+            return;
+          }
+          if (pending.size >= MAX_PENDING) { reply(client, "pending", e.run_id); return; }
+          const item = { runId: e.run_id, digest, clients: new Set([client]) };
+          client.on("close", () => item.clients.delete(client));
+          pending.set(deliveryId, item);
+          try {
+            pi.sendMessage({
+              customType: TYPE,
+              content: format(e, target),
+              display: true,
+              details: { sessionId, deliveryId, digest } satisfies Receipt,
+            }, { deliverAs: "followUp", triggerTurn: true });
+            flushReceipts(ctx);
+          } catch (error) {
+            pending.delete(deliveryId);
+            throw error;
+          }
+        } catch {
+          reply(client, "rejected");
+        }
+      });
+    });
+    listener.maxConnections = 32;
+    await new Promise<void>((resolve, reject) => {
+      listener.once("error", reject);
+      listener.listen(path, () => {
+        listener.off("error", reject);
+        listener.on("error", () => ctx.ui.notify("sysop delivery socket error", "warning"));
+        resolve();
+      });
+    });
+    if (signal.aborted) {
+      await new Promise<void>((resolve) => listener.close(() => resolve()));
+      signal.throwIfAborted();
+    }
+    listeners.add(listener);
+    return listener;
+  }
+
+  function closeListener(listener: Server) {
+    if (listeners.delete(listener)) return new Promise<void>((resolve) => listener.close(() => resolve()));
+  }
+
+  function openRemote(ctx: ExtensionContext, dir: string, target: string, signal: AbortSignal,
+    legacy?: { path: string; home?: string }) {
+    const key = legacy ? "legacy" : `ssh:${target}`;
+    const label = clean(target);
+    forwardStatus.set(key, { text: `SSH forward to ${label}: connecting` });
+    const task = (async () => {
+      let listener: Server | undefined;
+      let tunnel: ReturnType<typeof startForward> | undefined;
+      let abort!: () => void;
+      const aborted = new Promise<false>((resolve) => { abort = () => resolve(false); });
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        signal.throwIfAborted();
+        if (legacy && !legacy.home) throw new Error("set both SYSOP_PI_SSH_TARGET and SYSOP_PI_SSH_REMOTE_HOME");
+        const home = legacy?.home ?? await discoverHome(target, signal);
+        const path = legacy?.path ?? join(dir, `pi-remote-${randomBytes(12).toString("hex")}.sock`);
+        if (!legacy) listener = await openListener(dir, path, ctx, signal, target);
+        signal.throwIfAborted();
+        tunnel = startForward(target, home, path, legacy ? undefined : ctx.sessionManager.getSessionId());
+        if (!await Promise.race([tunnel.ready.then(() => true), aborted]) || signal.aborted) return;
+        const text = `SSH forward to ${label}: ${legacy ? `export SYSOP_PI_DELIVERY_SOCKET=${tunnel.name}` : "ready"}`;
+        forwardStatus.set(key, { text });
+        if (legacy) ctx.ui.notify(text, "info");
+        await Promise.race([tunnel.closed, aborted]);
+        if (!signal.aborted) throw new Error("disconnected; reload the session to reopen it");
+      } catch (error) {
+        if (!signal.aborted) {
+          const detail = error instanceof Error ? error.message : String(error);
+          const text = `SSH forwarding unavailable (${label}): ${clean(detail).trim()}`;
+          forwardStatus.set(key, { text, failed: true });
+          ctx.ui.notify(text, "warning");
+        }
+      } finally {
+        signal.removeEventListener("abort", abort);
+        await Promise.all([tunnel && stopForward(tunnel), listener && closeListener(listener)]);
+      }
+    })();
+    remoteTasks.add(task);
+    void task.then(() => remoteTasks.delete(task));
+  }
+
   pi.on("session_start", async (_event, ctx) => {
     const sessionId = ctx.sessionManager.getSessionId();
     // SDK hosts such as Pi GUI attach a UI but may leave the mode at its
@@ -240,6 +452,9 @@ export default function (pi: ExtensionAPI) {
       return;
     }
     unavailable = undefined;
+    lifetime = new AbortController();
+    const { signal } = lifetime;
+    setMaxListeners(0, signal);
     const dir = join(homedir(), ".sysop");
     const path = join(dir, `pi-${hash(sessionId).slice(0, 32)}.sock`);
     try {
@@ -250,110 +465,31 @@ export default function (pi: ExtensionAPI) {
       if (!info.isDirectory() || info.uid !== process.getuid!() || (info.mode & 0o077) !== 0) {
         throw new Error("~/.sysop must be a private user-owned directory");
       }
-      if (Buffer.byteLength(path) >= 108) throw new Error("Unix socket path is too long");
-
-      const listener = createServer({ allowHalfOpen: true }, (client) => {
-        if (active !== ctx) { client.destroy(); return; }
-        clients.add(client);
-        client.on("error", () => client.destroy());
-        client.setTimeout(3000, () => client.destroy());
-        client.on("close", () => clients.delete(client));
-        let size = 0;
-        const chunks: Buffer[] = [];
-        client.on("data", (chunk: Buffer) => {
-          size += chunk.length;
-          if (size > LIMIT) client.destroy();
-          else chunks.push(chunk);
-        });
-        client.on("end", () => {
-          if (active !== ctx || client.destroyed) return;
-          try {
-            const existing = lstatSync(ctx.sessionManager.getSessionFile()!);
-            if (!existing.isFile()) throw new Error("Pi session is not persisted");
-            const data = Buffer.concat(chunks, size);
-            const e = decode(data, sessionId);
-            verifyRoute(dir, e);
-            const deliveryId = JSON.stringify([e.machine, e.project, e.run_id]);
-            const digest = hash(data);
-            const saved = receipts(ctx).get(deliveryId);
-            if (saved !== undefined) {
-              if (saved === digest) confirm(ctx, client, e.run_id);
-              else reply(client, "rejected");
-              return;
-            }
-            const queued = pending.get(deliveryId);
-            if (queued) {
-              if (queued.digest !== digest) reply(client, "rejected");
-              else {
-                queued.clients.add(client);
-                client.on("close", () => queued.clients.delete(client));
-              }
-              return;
-            }
-            if (pending.size >= MAX_PENDING) { reply(client, "pending", e.run_id); return; }
-            const item = { runId: e.run_id, digest, clients: new Set([client]) };
-            client.on("close", () => item.clients.delete(client));
-            pending.set(deliveryId, item);
-            try {
-              pi.sendMessage({
-                customType: TYPE,
-                content: format(e),
-                display: true,
-                details: { sessionId, deliveryId, digest } satisfies Receipt,
-              }, { deliverAs: "followUp", triggerTurn: true });
-              flushReceipts(ctx);
-            } catch (error) {
-              pending.delete(deliveryId);
-              throw error;
-            }
-          } catch {
-            reply(client, "rejected");
-          }
-        });
-      });
-      listener.maxConnections = 32;
-      await new Promise<void>((resolve, reject) => {
-        listener.once("error", reject);
-        listener.listen(path, () => {
-          listener.off("error", reject);
-          listener.on("error", () => ctx.ui.notify("sysop delivery socket error", "warning"));
-          server = listener;
-          endpoint = path;
-          active = ctx;
-          resolve();
-        });
-      });
+      await openListener(dir, path, ctx, signal);
+      if (signal.aborted) return;
+      endpoint = path;
+      active = ctx;
     } catch (error) {
-      unavailable = String(error);
-      ctx.ui.notify(`sysop delivery unavailable: ${unavailable}`, "warning");
+      if (!signal.aborted) {
+        unavailable = String(error);
+        ctx.ui.notify(`sysop delivery unavailable: ${unavailable}`, "warning");
+      }
       return;
     }
 
-    const target = process.env.SYSOP_PI_SSH_TARGET;
-    const remoteHome = process.env.SYSOP_PI_SSH_REMOTE_HOME;
-    if (target === undefined && remoteHome === undefined) return;
-    let tunnel: ReturnType<typeof startForward> | undefined;
+    let targets: string[] = [];
     try {
-      if (!target || !remoteHome) throw new Error("set both SYSOP_PI_SSH_TARGET and SYSOP_PI_SSH_REMOTE_HOME");
-      forward = tunnel = startForward(target, remoteHome, path);
-      await tunnel.ready;
-      if (active !== ctx || forward !== tunnel) return;
-      forwardStatus = `SSH forward to ${target}: export SYSOP_PI_DELIVERY_SOCKET=${tunnel.name}`;
-      ctx.ui.notify(forwardStatus, "info");
-      void tunnel.closed.then(() => {
-        if (forward !== tunnel) return;
-        forward = undefined;
-        forwardStatus = "SSH forwarding disconnected; reload the session to reopen it";
-        ctx.ui.notify(forwardStatus, "warning");
-      });
+      targets = configuredTargets(dir, sessionId);
     } catch (error) {
-      if (active !== ctx) return;
-      forwardStatus = `SSH forwarding unavailable: ${String(error)}`;
-      ctx.ui.notify(forwardStatus, "warning");
-      if (tunnel && forward === tunnel) {
-        forward = undefined;
-        await stopForward(tunnel);
-      }
+      const text = `SSH route configuration unavailable: ${clean(String(error))}`;
+      forwardStatus.set("registry", { text, failed: true });
+      ctx.ui.notify(text, "warning");
+    }
+    for (const target of targets) openRemote(ctx, dir, target, signal);
+    const target = process.env.SYSOP_PI_SSH_TARGET;
+    const home = process.env.SYSOP_PI_SSH_REMOTE_HOME;
+    if ((target !== undefined || home !== undefined) && !targets.includes(target ?? "")) {
+      openRemote(ctx, dir, target ?? "", signal, { path, home });
     }
   });
 
@@ -361,28 +497,23 @@ export default function (pi: ExtensionAPI) {
     active = undefined;
     endpoint = undefined;
     unavailable = undefined;
-    forwardStatus = undefined;
-    const tunnel = forward;
-    forward = undefined;
+    lifetime?.abort();
+    lifetime = undefined;
+    forwardStatus.clear();
     for (const client of clients) client.destroy();
     pending.clear();
-    const listener = server;
-    server = undefined;
-    // Node unlinks the bound socket on close. Do not remove an existing
+    // Node unlinks bound sockets on close. Do not remove an existing
     // path on startup: it may belong to a different live Pi process.
-    await Promise.all([
-      listener && new Promise<void>((resolve) => listener.close(() => resolve())),
-      tunnel && stopForward(tunnel),
-    ]);
+    await Promise.all([...Array.from(listeners, closeListener), ...remoteTasks]);
   });
 
   pi.registerCommand("sysop-delivery", {
     description: "Show the live sysop delivery socket and SSH forwarding status",
     handler: async (_args, ctx) => {
       const status = endpoint ?? `No sysop delivery listener${unavailable ? `: ${unavailable}` : ""}`;
-      const detail = forwardStatus ? `\n${forwardStatus}` : "";
-      ctx.ui.notify(`${status}\nSession: ${ctx.sessionManager.getSessionId()}${detail}`,
-        endpoint && (!forwardStatus || forward) ? "info" : "warning");
+      const forwards = [...forwardStatus.values()];
+      ctx.ui.notify([status, `Session: ${ctx.sessionManager.getSessionId()}`, ...forwards.map(({ text }) => text)].join("\n"),
+        endpoint && !forwards.some(({ failed }) => failed) ? "info" : "warning");
     },
   });
 }

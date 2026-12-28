@@ -9,12 +9,14 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import socket
 import stat
 import subprocess as sp
 import sys
 import tarfile
 import tempfile
+import termios
 import time
 import uuid
 
@@ -28,6 +30,7 @@ SESSION = re.compile(rb'''^SESSION_ID=(?:(['"])([A-Za-z0-9][A-Za-z0-9_.-]{0,254}
 ROOT_RUNNER = r'''
 set -u
 script=$1 etc_dir=$2 expected=$3 marker=$4
+shift 4  # the rest are Bash options from the script's shebang
 [ "$EUID" -eq 0 ] || exit 1
 umask 077
 tmp=$(mktemp -d) || exit 1
@@ -41,9 +44,14 @@ etc_head() { git -C "$etc_dir" rev-parse --short HEAD 2>/dev/null || echo none; 
 etc_dirty() { git -C "$etc_dir" status --porcelain 2>/dev/null | wc -l; }
 packages() { dpkg-query -W -f='${Package} ${Version}\n' 2>/dev/null | LC_ALL=C sort; }
 pre_head=$(etc_head); pre_dirty=$(etc_dirty); pre_packages=$(packages)
+# Outlive an interrupted script so its status and the record below are logged.
+# The script itself gets the default signal handling. Run it without a subshell,
+# which a signal could end while a script that ignores the signal continues.
+trap : HUP INT TERM
+cd "$tmp/work" || exit 1
 # The unprivileged caller distinguishes a failed sudo/setup from a script run.
 printf '\n%s\n' "$marker"
-( cd "$tmp/work" && /bin/bash -- "$script" </dev/null )
+/bin/bash "$@" -- "$script" </dev/null
 status=$?
 post_head=$(etc_head); post_dirty=$(etc_dirty); post_packages=$(packages)
 printf '\n== sysop-sudo record ==\nscript exit status: %s\n' "$status"
@@ -66,7 +74,10 @@ class RunError(Exception):
 
 
 def note(message):
-    print(f"sysop-sudo: {message}", file=sys.stderr, flush=True)
+    try:
+        print(f"sysop-sudo: {message}", file=sys.stderr, flush=True)
+    except OSError:
+        pass  # a closed terminal must not prevent recording a root run
 
 
 def git(cwd, *args, index=None, stdout=sp.PIPE):
@@ -96,6 +107,27 @@ def regular(path):
 
 def bash_script(data):
     return bool(re.match(rb"#![^\r\n]*\bbash(?:\s|$)", data))
+
+
+def shebang_options(data):
+    """Bash options of the shebang, which running "bash script" would drop."""
+    line = data.split(b"\n", 1)[0].decode("ascii", errors="replace")
+    options = re.match(r"#!.*?\bbash(?=\s|$)(.*)", line)[1].split()
+    i = 0
+    while i < len(options):
+        if re.fullmatch(r"[-+][abefhkmnuvxBCEHPT]*o", options[i]) and i + 1 < len(options) \
+                and re.fullmatch(r"[a-z][a-z-]*", options[i + 1]):
+            i += 2
+        elif re.fullmatch(r"[-+][abefhkmnuvxBCEHPT]+", options[i]):
+            i += 1
+        else:
+            raise RunError(f"unsupported Bash option in shebang: {options[i]!r}")
+    return options
+
+
+def visible(text):
+    """Escape terminal controls and bidi characters in reviewed text."""
+    return "".join(c if c in "\n\t" or c.isprintable() else c.encode("unicode_escape").decode() for c in text)
 
 
 def read_only(data):
@@ -238,6 +270,36 @@ def register_route(project, sid):
     return route
 
 
+def delivery_socket(sid):
+    override = os.environ.get("SYSOP_PI_DELIVERY_SOCKET")
+    if override:
+        if not NAME.fullmatch(override):
+            raise RunError("SYSOP_PI_DELIVERY_SOCKET must be a socket basename under ~/.sysop")
+        return override
+
+    key = hashlib.sha256(sid.encode("ascii")).hexdigest()[:32]
+    path = route_registry_dir()
+    directory = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+    try:
+        info = os.fstat(directory)
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise RunError("~/.sysop must be private and owned by you")
+        try:
+            fd = os.open(f"pi-endpoint-{key}", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        except FileNotFoundError:
+            return f"pi-{key}.sock"
+        with os.fdopen(fd, "rb") as record:
+            info = os.fstat(record.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise RunError("unsafe Pi endpoint record")
+            value = record.read(256)
+        if not re.fullmatch(rb"pi-forward-[a-f0-9]{24}\.sock\n", value):
+            raise RunError("invalid Pi endpoint record")
+        return value[:-1].decode("ascii")
+    finally:
+        os.close(directory)
+
+
 def deliver_result(path):
     """Remove an outbox event only after the live receiver confirms persistence."""
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
@@ -255,12 +317,7 @@ def deliver_result(path):
     except (ValueError, KeyError, TypeError, RecursionError) as exc:
         raise RunError("invalid outbox event") from exc
 
-    socket_name = os.environ.get("SYSOP_PI_DELIVERY_SOCKET") or (
-        "pi-" + hashlib.sha256(sid.encode("ascii")).hexdigest()[:32] + ".sock"
-    )
-    if not NAME.fullmatch(socket_name):
-        raise RunError("SYSOP_PI_DELIVERY_SOCKET must be a socket basename under ~/.sysop")
-    endpoint = route_registry_dir() / socket_name
+    endpoint = route_registry_dir() / delivery_socket(sid)
     info = endpoint.lstat()
     if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
         raise RunError("Pi endpoint is not a user-owned socket")
@@ -331,21 +388,53 @@ def latest_apply(ledger):
     raise RunError("nothing to undo: no outstanding undoable apply")
 
 
-def confirm(host, script, action, count, route_problem):
+def confirm(host, script, action, count, route_problem, details, review):
     try:
         # Do not accept piped input, even if the caller has a controlling tty.
         if not sys.stdin.isatty():
             raise RunError("execution requires terminal confirmation (for SSH, allocate a tty)")
         route_status = f"unavailable ({route_problem})" if route_problem else "available"
-        with open("/dev/tty", "r") as reader, open("/dev/tty", "w", buffering=1) as writer:
+        with open("/dev/tty", "rb", buffering=0) as reader, open("/dev/tty", "w", buffering=1) as writer:
             writer.write(f"Machine:    {host}\nAction:     {action}\nScript:     {script}\n"
-                         f"Run count:  {count}\nPi route:   {route_status}\n\n"
-                         f"Execute as root on {host}? [y/N] ")
-            writer.flush()
-            answer = reader.readline(32)
-            return answer.endswith("\n") and answer.strip().lower() in ("y", "yes")
-    except OSError as exc:
+                         f"Run count:  {count}\nPi route:   {route_status}\n{visible(details)}\n")
+            while True:
+                # Only an answer typed after this prompt counts, not typeahead.
+                termios.tcflush(reader, termios.TCIFLUSH)
+                writer.write(f"Enter d to show the pinned script and changes.\nExecute as root on {host}? [y/N] ")
+                writer.flush()
+                answer = reader.read(32)
+                if answer.strip().lower() != b"d":
+                    return answer.endswith(b"\n") and answer.strip().lower() in (b"y", b"yes")
+                writer.write(f"\n{visible(review())}\n")
+    except (OSError, termios.error) as exc:
         raise RunError("could not read confirmation from the controlling terminal") from exc
+
+
+def process_running(marker):
+    for path in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            if marker.encode() in path.read_bytes():
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def run_root(command, cwd, stdin, stdout):
+    """Wait for sudo even if this process is interrupted; it cannot kill root."""
+    child = sp.Popen(command, cwd=cwd, stdin=stdin, stdout=stdout, stderr=sp.STDOUT)
+
+    def interrupted(number, _frame):
+        if number != signal.SIGINT:  # the terminal already sent Ctrl-C to sudo
+            try:
+                child.send_signal(number)
+            except OSError:
+                pass
+        note("interrupted; waiting for the root run to end so it can be recorded")
+
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, interrupted)
+    return child.wait()
 
 
 class Project:
@@ -356,6 +445,7 @@ class Project:
         self.bundle = Path(env.get("OKF_BUNDLE") or self.path / "bundle").resolve()
         self.state = Path(env.get("SYSOP_STATE_DIR") or Path(env.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "sysop").resolve()
         self.ledger = self.state / "applied.tsv"
+        self.pending = self.state / "pending-run.json"
         if not self.path.is_dir() or not self.scripts.is_dir():
             raise RunError(f"missing project or scripts directory: {self.path}, {self.scripts}")
         self.top = Path(os.fsdecode(git(self.scripts, "rev-parse", "--show-toplevel").rstrip(b"\n")))
@@ -419,6 +509,89 @@ class Project:
         git(self.top, "add", "--", *paths, index=index)
         return git(self.top, "write-tree", index=index).decode().strip()
 
+    def check_uncommitted(self, index, texts):
+        """Refuse files the run may need that differ from the snapshot."""
+        blocking, ignored = [], []
+        output = git(self.top, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all",
+                     "--ignored=matching", "--", self.prefix, index=index)
+        for entry in os.fsdecode(output).split("\0"):
+            if not entry or entry[1] == " ":
+                continue
+            path = self.top / entry[3:]
+            mentioned = any(os.fsencode(path.name) in text for text in texts)
+            standalone = False
+            if path.parent == self.scripts and NAME.fullmatch(path.name):
+                standalone = path.name.startswith("README") or not path.exists()
+                if regular(path):
+                    with path.open("rb") as file:
+                        standalone |= bash_script(file.read(4096))
+            shown = str(path.relative_to(self.scripts))
+            if mentioned or not (standalone or entry[:2] == "!!"):
+                blocking.append(shown)
+            elif entry[:2] != "!!":
+                ignored.append(shown)
+        if blocking:
+            raise RunError(f"not in the snapshot: {', '.join(map(repr, blocking))}; commit or remove these files "
+                           "in the scripts directory first")
+        return ignored
+
+    def write_pending(self, data):
+        atomic_write(self.pending, (json.dumps(data) + "\n").encode())
+        self.sync_state()
+
+    def sync_state(self):
+        directory = os.open(self.state, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+    def append_ledger(self, record):
+        with self.ledger.open("a") as ledger:
+            ledger.write("\t".join(record) + "\n")
+            ledger.flush()
+            os.fsync(ledger.fileno())
+
+    def record_interrupted(self):
+        """Turn a run whose recorder died into a ledger entry. Never runs root."""
+        if not self.pending.exists():
+            note("no interrupted run to record")
+            return 0
+        try:
+            data = json.loads(self.pending.read_text())
+            record, marker, log = data["record"], data["marker"], Path(data["log"])
+            field = {"undo": 6, "apply": 5}[record[1]]
+            if len(record) != 8 or not all(isinstance(value, str) for value in (*record, marker)):
+                raise ValueError("invalid record")
+        except (ValueError, KeyError, TypeError, IndexError) as exc:
+            raise RunError(f"invalid pending run record: {self.pending}") from exc
+        if process_running(marker):
+            raise RunError(f"the root run is still active; wait for it to end (log: {str(log)!r})")
+        lines = log.read_bytes().splitlines() if log.exists() else []
+        rows = self.ledger.read_text().splitlines() if self.ledger.exists() else []
+        if any(row.split("\t")[0] == record[0] for row in rows):
+            note("the run was already in the ledger")
+        elif marker.encode() not in lines:
+            note("the script never started; no run counted")
+        else:
+            status = "130"
+            for i, line in enumerate(lines[:-1]):
+                match = re.fullmatch(rb"script exit status: ([0-9]{1,3})", lines[i + 1])
+                if line == b"== sysop-sudo record ==" and match:
+                    status = match[1].decode()
+            record[field] = status
+            self.append_ledger(record)
+            note(f"recorded interrupted {record[1]} with exit status {status}; check the log: {str(log)!r}")
+            if record[1] == "apply":
+                try:
+                    bump_count(self.bundle / "resolutions" / (record[2] + ".md"))
+                    note("run count updated in the resolution but not committed")
+                except (OSError, RunError, UnicodeError) as exc:
+                    note(f"could not record count in resolution: {exc}")
+        self.pending.unlink()
+        self.sync_state()
+        return 0
+
     def commit(self, head, tree, paths, message):
         if self.head() != head:
             raise RunError("HEAD changed; retry with a new confirmation")
@@ -459,6 +632,12 @@ class Project:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
                 raise RunError("another privileged run is active") from exc
+            if args.record_interrupted:
+                return self.record_interrupted()
+            if self.pending.exists():
+                raise RunError("the last root run has no recorded result and may have changed the machine; "
+                               "check its log in " + repr(str(self.state / "runs")) + ", then run "
+                               "sysop-sudo --record-interrupted with the same project and state settings")
             return self.locked_run(args, Path(temp))
 
     def locked_run(self, args, temp):
@@ -523,6 +702,13 @@ class Project:
                     raise RunError(f"not a Bash script: {undo_name}")
                 required[undo_name] = undo_text
                 flavor = "undoable"
+            elif flavor != "readonly":
+                raise RunError(f"missing {undo_name}; add an undo script, or declare '# sysop: read-only' "
+                               "in the first 15 lines if the script changes nothing")
+        options = shebang_options(text)
+        if not args.undo and undo_text is not None:
+            shebang_options(undo_text)  # find a broken undo before it is needed
+        ignored = self.check_uncommitted(temp / "index", required.values()) if paths else []
         count = concept_snapshot = None
         if concept:
             concept_snapshot = self.object(tree, rel_concept) if rel_concept and not args.undo else concept.read_bytes()
@@ -534,7 +720,26 @@ class Project:
         if not host or not all(c.isprintable() for c in host):
             raise RunError("invalid machine hostname")
         route, route_problem = find_route(self.path, sid)
-        if not confirm(host, script, action, count if count is not None else "unavailable", route_problem):
+        details = f"SHA-256:    {hashlib.sha256(text).hexdigest()}\n"
+        if args.undo:
+            details += f"Undoes run: {original}\n"
+        else:
+            details += f"Undo:       {'available' if flavor == 'undoable' else 'none (declared read-only)'}\n"
+        changes = os.fsdecode(git(self.top, "diff-tree", "-r", "--no-renames", "--name-status", head, tree)) if paths else ""
+        details += "Commits:    " + ("\n            ".join(changes.splitlines()) or "no changes") + "\n"
+        if ignored:
+            details += f"Not included (uncommitted): {', '.join(map(repr, ignored))}\n"
+
+        def review():
+            shown = f"== {script} (pinned) ==\n" + text.decode("utf-8", errors="backslashreplace")
+            if changes:
+                # --text: .gitattributes must not hide changes as binary.
+                diff = git(self.top, "diff-tree", "-r", "-p", "--text", "--no-renames", "--no-color", "--no-ext-diff",
+                           "--no-textconv", head, tree)
+                shown += "\n== changes to commit ==\n" + diff.decode("utf-8", errors="backslashreplace")
+            return shown
+
+        if not confirm(host, script, action, count if count is not None else "unavailable", route_problem, details, review):
             raise RunError("declined; nothing was run")
         commit = self.commit(head, tree, paths, f"sysop-sudo: {script} (confirmed on target)") if paths else tree
         blob = git(self.top, "rev-parse", f"{commit}:{(self.prefix / script).as_posix()}").decode().strip()
@@ -546,13 +751,31 @@ class Project:
         etc = Path(os.environ.get("SYSOP_ETC_DIR", "/etc")).resolve()
         command = [os.environ.get("SUDO_BIN", "sudo"), *(["-n"] if args.non_interactive else []),
                    "--", "/bin/bash", "-c", ROOT_RUNNER,
-                   "sysop-root", script, str(etc), digest, marker]
+                   "sysop-root", script, str(etc), digest, marker, *options]
+        if args.undo:
+            record = [stamp, action, original, name, commit, blob, "-", sid or "-"]
+        else:
+            record = [stamp, action, name, commit, blob, "-", sid or "-", flavor]
+        # Durable before root starts: a lost result must block later runs,
+        # or --undo would pick the apply before this one.
+        self.write_pending(dict(record=record, marker=marker, log=str(log)))
+        handlers = {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+        try:
+            return self.execute(command, log, archive, record, marker, script, name, action, host, commit, count,
+                                concept, rel_concept, concept_snapshot, route, sid, temp, handlers)
+        finally:
+            for number, handler in handlers.items():
+                signal.signal(number, handler)
+
+    def execute(self, command, log, archive, record, marker, script, name, action, host, commit, count,
+                concept, rel_concept, concept_snapshot, route, sid, temp, handlers):
+        stamp = record[0]
         with log.open("xb") as output, archive.open("rb") as snapshot:
             output.write(f"Machine: {host}\nAction: {action}\nScript: {script}\nCommit: {commit}\n\n".encode())
             output.flush()
             offset = output.tell()
             try:
-                rc = sp.run(command, cwd=self.path, stdin=snapshot, stdout=output, stderr=sp.STDOUT).returncode
+                rc = run_root(command, self.path, snapshot, output)
                 status = rc if rc >= 0 else 128 - rc
             except OSError as exc:
                 output.write(f"Could not start sudo: {exc}\n".encode())
@@ -565,17 +788,19 @@ class Project:
         if not started:
             note("sudo or root setup failed before the script started; no run counted")
             status = status or 1
+            self.pending.unlink()
         else:
-            if args.undo:
-                record = [stamp, action, original, name, commit, blob, str(status), sid or "-"]
-            else:
-                record = [stamp, action, name, commit, blob, str(status), sid or "-", flavor]
+            note(f"script exit status: {status}")
+            record[6 if action == "undo" else 5] = str(status)
+            recorded = False
             try:
-                with self.ledger.open("a") as ledger:
-                    ledger.write("\t".join(record) + "\n")
+                self.append_ledger(record)
+                recorded = True
             except OSError as exc:
-                note(f"could not append to ledger: {exc}; do not rerun just to record the result")
-            if not args.undo:
+                note(f"could not append to ledger: {exc}; do not rerun, use --record-interrupted once fixed")
+            if recorded:
+                self.pending.unlink()
+            if action == "apply" and recorded:
                 try:
                     unchanged = regular(concept) and concept.read_bytes() == concept_snapshot
                     count = bump_count(concept)
@@ -610,6 +835,8 @@ class Project:
             except (OSError, RunError) as exc:
                 note(f"could not durably queue result: {exc}; see local log")
             else:
+                for number, handler in handlers.items():
+                    signal.signal(number, handler)
                 try:
                     try_delivery(queued)
                 except KeyboardInterrupt:
@@ -629,11 +856,13 @@ def main():
                       help="set up the named script's result route without running it or invoking sudo")
     mode.add_argument("--deliver-pi-results", action="store_true",
                       help="retry queued delivery to live Pi without running a script or invoking sudo")
+    mode.add_argument("--record-interrupted", action="store_true",
+                      help="record a root run whose result was lost, after checking its log; does not invoke sudo")
     parser.add_argument("script", nargs="?", help="script basename (default: newest script owned by you)")
     parser.add_argument("--non-interactive", action="store_true", help="use sudo -n after terminal confirmation")
     args = parser.parse_args()
-    if args.script is not None and (args.undo or args.list):
-        parser.error("--undo and --list do not take a script name")
+    if args.script is not None and (args.undo or args.list or args.record_interrupted):
+        parser.error("--undo, --list and --record-interrupted do not take a script name")
     if args.register_pi_route and (not args.script or args.non_interactive):
         parser.error("--register-pi-route requires a script name and does not use --non-interactive")
     if args.deliver_pi_results and (args.script or args.non_interactive):
@@ -644,7 +873,7 @@ def main():
             raise RunError("run as your normal user; sysop-sudo invokes sudo itself")
         if args.deliver_pi_results:
             return retry_delivery()
-        if not (args.list or args.register_pi_route):
+        if not (args.list or args.register_pi_route or args.record_interrupted):
             # Refuse before pinning or committing, even if a sysop child
             # invokes this runner by absolute path with a pseudo-terminal.
             with open("/proc/self/status", encoding="utf-8") as status:

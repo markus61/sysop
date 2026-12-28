@@ -4,7 +4,7 @@ title: Install
 description: How to install the Pi-based sysop package, configure Pi and project paths, create or update a machine project, and uninstall the tooling.
 tags: [documentation, install, sysop, package, debian, pi]
 status: draft
-generated: { by: "pi/gpt-6.2-sol", at: "2026-12-15T17:26:17Z" }
+generated: { by: "pi/gpt-6.1-sol", at: "2026-12-19T15:44:48Z" }
 sources:
   - id: wrapper
     resource: file://@SYSOP_BIN@
@@ -25,9 +25,14 @@ sources:
 
 # Overview
 
-The package contains [sysop](sysop.md), `sysop-sudo`, `sysop-init`, [kb](kb.md),
-agent instructions and an empty knowledge bundle. Findings, resolutions, root
-scripts and machine facts belong to each machine's project, not this package.
+The **bundle distribution** contains [sysop](sysop.md), `sysop-sudo`,
+`sysop-init`, [kb](kb.md), agent instructions, an empty knowledge bundle and
+the OKF scanner and validator Python tools. It is the remote-ready payload.
+The independent **agent distribution** contains `sysop-delivery` and
+`sysop-agent-install`, which checks an existing Pi install and installs or
+updates delivery for the calling user. It does not install Pi itself.
+Findings, resolutions, root scripts and machine facts belong to each machine's
+project, not these distributions.[^packaging]
 
 The wrapper runs Pi locally as the calling user. `sysop-sudo` runs root
 scripts after terminal confirmation on the execution host, under its existing
@@ -43,25 +48,24 @@ sudo policy. No agent server or systemd unit is shipped.[^wrapper][^runner]
 | Pi CLI and its runtime | Local agent runs | Install from <https://pi.dev>; use a binary on your `PATH`, or set `PI_BIN` to an absolute path[^pi] |
 | Pi model credentials | Model access | Configure Pi for your own account; keep secrets outside the project and bundle |
 | Project and state access | Reading and writing sessions, ledger, scripts, docs and repository objects | Use locations writable by your account; do not grant world access to conversations |
-| [kb](kb.md) and the `okf-consume` skill's scanner | Direct bundle reads, concept discovery and project checks | `kb` is supplied by this package; install the skill separately |
-| Python 3.9+, PyYAML and the `okf-generate` skill's validator | OKF 0.3 validation in `make check`, the commit hook and `kb validate` | Debian packages `python3` and `python3-yaml`; install the skill separately |
+| [kb](kb.md) and the `okf-consume` skill's scanner | Direct bundle reads, concept discovery and project checks | Both `kb` and the scanner are supplied by the bundle distribution |
+| Python 3.9+, PyYAML and the `okf-generate` skill's validator | OKF 0.3 validation in `make check`, the commit hook and `kb validate` | Debian packages `python3` and `python3-yaml`; validator included in the bundle distribution |
 | `etckeeper` | Optional `/etc` history and rollback records | Debian `etckeeper` package |
 
 To validate a project bundle directly, run this from the project directory:
 
 ```bash
-python3 "$HOME/.agents/skills/okf-generate/scripts/validate.py" bundle
+kb validate
 ```
 
-`make validate` and `kb validate` use that script by default. Export
-`OKF_VALIDATOR` with an absolute script path if the skill is installed elsewhere.
-Discovery uses `$HOME/.agents/skills/okf-consume/scripts/scan.py`; export
-`OKF_SCANNER` with an absolute path to override it. Direct reads and `kb check`
-do not require the scanner. `make doctor` checks the caller's tools, the
-configured Pi executable, PyYAML and both skill scripts, but cannot prove that
-credentials or project permissions work. The Debian package installs the
-declared APT dependencies; install Pi and both OKF skills separately. Make `pi` available on
-the caller's `PATH` or set `PI_BIN` before running `sysop`.[^pi]
+`make validate` delegates to `kb validate`. Validation and discovery use the
+bundled Python scripts in the payload's `okf/` directory; no separate skill
+installation is needed. Export `OKF_VALIDATOR` or `OKF_SCANNER` to override a
+script path explicitly. Direct reads and `kb check` do not require the scanner.
+`make doctor` checks tools, Pi, PyYAML and the bundled scripts, but cannot prove
+credentials or project permissions work. The bundle Debian package installs
+the declared APT dependencies. Install Pi separately only on hosts where you
+run agents; make `pi` available on `PATH` or set `PI_BIN`.[^packaging][^pi]
 
 The execution host does not need Pi. Review each script separately, then run
 [`sysop-sudo`](sysop.md#terminal-confirmation) in a terminal on that host.[^runner]
@@ -73,7 +77,7 @@ For a system-local install, run these commands yourself from the package checkou
 ```bash
 make doctor
 make check
-sudo make install               # default PREFIX: /usr/local
+sudo make install-bundle        # default PREFIX: /usr/local; remote payload
 hash -r
 command -v sysop sysop-sudo sysop-init kb
 ```
@@ -83,7 +87,19 @@ All four commands are installed in `/usr/local/bin`. The templates go in
 `/usr/local/share/sysop`. The installer does not update the machine project.
 For a per-user install, run `make install PREFIX="$HOME/.local"` without sudo.
 For any other prefix the templates go in `$PREFIX/share/sysop`. `DESTDIR` is
-supported for staging; `make dist` archives committed source files.[^packaging]
+supported for staging. `make dist` builds independent
+`sysop-bundle-@VERSION@.tar.gz` and `sysop-agent-@VERSION@.tar.gz` archives from
+the current checkout, including local changes. Extract the desired archive and
+run its `make install` with the same prefix options.[^packaging]
+
+On the agent host, install Pi separately and configure credentials as your
+own account. From the checkout or extracted agent archive, run `make agent`
+**without sudo** to check Pi and enable/update delivery. Alternatively, install
+the agent payload with `sudo make install-agent` from the checkout, then run
+`sysop-agent-install` as your Pi user. The extension is copied to
+`${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/extensions/sysop-delivery.ts`. Run the
+installer again after every agent package update and use Pi's `/reload` in
+an existing session. Payload installation never changes user homes.[^packaging]
 
 The Debian package is a separate install option. It uses `/usr/bin` and
 `/usr/share/sysop`; it does not install into `/usr/local`. Use the source
@@ -155,7 +171,10 @@ APT instead, build and install the desired version by exact filename:
 cd /path/to/sysop
 make check
 make deb
-sudo apt install ./dist/sysop_@VERSION@_all.deb
+sudo apt install ./dist/sysop-bundle_@VERSION@_all.deb
+# On the agent host only:
+# sudo apt install ./dist/sysop-agent_@VERSION@_all.deb
+# sysop-agent-install             # as your Pi user, without sudo
 /usr/bin/sysop --version
 ```
 
@@ -165,7 +184,7 @@ older packages in `dist/`. If its checksum file is available, verify it from
 the checkout before installation:
 
 ```bash
-sha256sum -c dist/sysop_@VERSION@_all.deb.sha256
+sha256sum -c dist/sysop-bundle_@VERSION@_all.deb.sha256
 ```
 
 A checksum detects corruption; it does not authenticate an untrusted package
@@ -242,7 +261,8 @@ be undone with `sysop-sudo --undo`, which does not need the original Pi session.
 
 ```bash
 sudo make uninstall             # system-local install; use the same PREFIX
-# Or: sudo apt remove sysop
+# Or: sudo apt remove sysop-bundle
+# Agent payload: sudo make uninstall-agent (or sudo apt remove sysop-agent)
 ```
 
 This removes the commands and package payload. Projects, per-account
@@ -257,7 +277,8 @@ command -v sysop sysop-sudo sysop-init kb sudo flock setpriv python3
 command -v -- "${PI_BIN:-pi}"
 python3 -c 'import yaml'
 kb help
-test -r "${OKF_SCANNER:-$HOME/.agents/skills/okf-consume/scripts/scan.py}"
+# Agent host only, without sudo:
+sysop-agent-install
 # In the machine project:
 make check
 SYSOP_PATH="$PWD" sysop-sudo --list
@@ -281,7 +302,7 @@ Debian 11–13 or Ubuntu 20.04–24.04.
 
 [^wrapper]: The sysop wrapper's caller-owned Pi runs, configuration, session handling and agent-side privilege restrictions.
 [^init]: The sysop-init managed/seed copy rules, git setup and tool checks.
-[^packaging]: The source checkout Makefile builds `dist/sysop_<version>_all.deb` with `make deb` and installs the commands and payload with `make install`, honoring `PREFIX` and `DESTDIR`.
+[^packaging]: The checkout Makefile builds independent sysop-bundle and sysop-agent archives and Debian packages; install-bundle and install-agent honor PREFIX and DESTDIR. The agent installer checks Pi and copies delivery as the calling user; no package maintainer script changes user homes.
 [^pi]: Pi's installation and CLI documentation.
 
 [^runner]: The sysop-sudo CLI and terminal confirmation workflow.

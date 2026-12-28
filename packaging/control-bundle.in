@@ -1,0 +1,16 @@
+Package: sysop-bundle
+Version: @VERSION@
+Section: admin
+Priority: optional
+Architecture: all
+Depends: bash, git, jq, make, sudo, openssh-client, python3 (>= 3.9), python3-yaml, util-linux
+Recommends: etckeeper
+Provides: sysop
+Conflicts: sysop
+Replaces: sysop
+Maintainer: sysop maintainers <root@localhost>
+Description: remote-ready system administration tools and OKF bundle templates
+ Includes sysop, sysop-init, sysop-sudo, kb, project and bundle templates,
+ and the okf-consume scanner and okf-generate validator Python scripts.
+ Root execution and bundle tooling do not require Pi or model credentials.
+ Install Pi separately only if running the sysop agent wrapper on this host.

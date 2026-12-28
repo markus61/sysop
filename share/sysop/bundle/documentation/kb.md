@@ -4,7 +4,7 @@ title: kb (bundle reader and checker)
 description: How kb reads bundle files, delegates discovery to the OKF consumer scanner, and checks finding and resolution links without a registry or search engine.
 tags: [documentation, kb, tools, install]
 status: draft
-generated: { by: "pi/gpt-6.1-sol", at: "2026-12-14T18:16:15Z" }
+generated: { by: "pi/gpt-6.1-sol", at: "2026-12-19T15:44:48Z" }
 sources:
   - id: kb-help
     resource: "kb help output and bin/kb implementation from the sysop package"
@@ -64,8 +64,8 @@ kb read system/security.md
 | Setting | Meaning |
 |---------|---------|
 | `OKF_BUNDLE` | Directory only, relative to the caller's working directory when not absolute; defaults to `$SYSOP_PATH/bundle` if `SYSOP_PATH` is set, otherwise `./bundle` |
-| `OKF_SCANNER` | Scanner script; default `$HOME/.agents/skills/okf-consume/scripts/scan.py` |
-| `OKF_VALIDATOR` | Validator script; default `$HOME/.agents/skills/okf-generate/scripts/validate.py` |
+| `OKF_SCANNER` | Scanner script override; default is the bundle distribution's `okf/scan.py` |
+| `OKF_VALIDATOR` | Validator script override; default is the bundle distribution's `okf/validate.py` |
 
 Reads and `kb check` do not require the scanner. Discovery needs Python 3.9+,
 PyYAML and the scanner; `kb findings` also uses `jq`. Validation needs the

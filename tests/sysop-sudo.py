@@ -2,12 +2,14 @@
 """Exercise the terminal protocol and the Git/ledger/outbox path without sudo."""
 import errno
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
 import pty
 import select
 import shlex
+import signal
 import socket
 import subprocess as sp
 import sys
@@ -50,6 +52,46 @@ def terminal(env, args=(), answer=b"yes\n", before=None, prefix=()):
                 os.write(fd, answer)
                 sent = True
         raise AssertionError(f"terminal timed out: {data!r}")
+    finally:
+        os.close(fd)
+        if pid:
+            os.kill(pid, 9)
+            os.waitpid(pid, 0)
+
+
+def dialog(env, args, *steps, typeahead=b""):
+    """Each step waits for terminal text or a file, then sends keys or calls f(pid)."""
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvpe(CLI[0], CLI + list(args), env)
+    data = b""
+    position = 0
+    steps = list(steps)
+    try:
+        if typeahead:
+            os.write(fd, typeahead)
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if select.select([fd], [], [], 0.05)[0]:
+                try:
+                    chunk = os.read(fd, 8192)
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    _, status = os.waitpid(pid, 0)
+                    pid = None
+                    assert not steps, (steps, data)
+                    return os.waitstatus_to_exitcode(status), data.decode(errors="replace").replace("\r", "")
+                data += chunk
+            if steps:
+                wait, act = steps[0]
+                found = wait.exists() if isinstance(wait, Path) else data.find(wait, position) >= 0
+                if found:
+                    if not isinstance(wait, Path):
+                        position = data.find(wait, position) + len(wait)
+                    steps.pop(0)
+                    act(pid) if callable(act) else os.write(fd, act)
+        raise AssertionError(f"dialog timed out: {data!r}")
     finally:
         os.close(fd)
         if pid:
@@ -224,5 +266,110 @@ exec "$2" -c "$runner" "${{@:5}}"
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         status, summary = terminal(env, ("demo",))
         assert status and "another privileged run is active" in summary and "[y/N]" not in summary, summary
+
+    # --- reviewed snapshot, interruption and undo safety ---
+    PROMPT = b"[y/N] "
+    ledger = state / "applied.tsv"
+    pending = state / "pending-run.json"
+
+    def rows():
+        return [line.split("\t") for line in ledger.read_text().splitlines()]
+
+    def script(name, body, shebang="#!/bin/bash", undo=True):
+        (scripts / name).write_text(f"{shebang}\nSESSION_ID=pi-one\n{body}\n")
+        if undo:
+            (scripts / (name + ".undo")).write_text(f"#!/bin/bash\necho UNDO-{name}\n")
+        (resolution.parent / (name + ".md")).write_text("---\ntype: Resolution\nruns: 0\n---\n")
+
+    def last_log():
+        return max((state / "runs").iterdir(), key=lambda path: path.stat().st_mtime_ns).read_text()
+
+    # Ctrl-C: the apply is recorded and is what --undo selects next.
+    script("interrupted", f"touch {shlex.quote(str(base / 'started'))}\nsleep 5\necho NOT-REACHED")
+    status, summary = dialog(env, ("interrupted",), (PROMPT, b"y\n"), (base / "started", b"\x03"))
+    assert status == 130 and "script exit status: 130" in summary, (status, summary)
+    assert rows()[-1][1:3] == ["apply", "interrupted"] and rows()[-1][5] == "130", rows()[-1]
+    assert not pending.exists() and "NOT-REACHED" not in last_log() and "sysop-sudo record" in last_log()
+    assert "runs: 1" in (resolution.parent / "interrupted.md").read_text()
+    status, summary = dialog(env, ("--undo",), (PROMPT, b"y\n"))
+    assert status == 0 and "interrupted.undo" in summary and "Undoes run: " + rows()[-2][0] in summary, summary
+
+    # SIGTERM to the recorder must not lose a run that sudo continues.
+    script("terminated", f"touch {shlex.quote(str(base / 'term'))}\nsleep 1\necho COMPLETED")
+    status, summary = dialog(env, ("terminated",), (PROMPT, b"y\n"),
+                             (base / "term", lambda pid: os.kill(pid, signal.SIGTERM)))
+    assert "waiting for the root run" in summary and rows()[-1][2] == "terminated", summary
+    assert "COMPLETED" in last_log() and rows()[-1][5] == "0" and status == 0
+
+    # A killed recorder blocks apply and undo until the operator records it.
+    script("killed", f"trap '' HUP\ntouch {shlex.quote(str(base / 'kill'))}\nsleep 2")
+    before = len(rows())
+    status, summary = dialog(env, ("killed",), (PROMPT, b"y\n"),
+                             (base / "kill", lambda pid: os.kill(pid, signal.SIGKILL)))
+    assert status == -9 and pending.exists() and len(rows()) == before
+    for args in (("--undo",), ("demo",)):
+        status, summary = dialog(env, args)
+        assert status == 1 and "--record-interrupted" in summary and "[y/N]" not in summary, summary
+
+    def record():
+        return sp.run(CLI + ["--record-interrupted"], env=env, text=True, capture_output=True)
+
+    result = record()
+    assert result.returncode == 1 and "still active" in result.stderr and pending.exists(), result.stderr
+    deadline = time.monotonic() + 10
+    while (result := record()).returncode and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert result.returncode == 0 and not pending.exists(), result.stderr
+    assert len(rows()) == before + 1 and rows()[-1][2] == "killed" and rows()[-1][7] == "undoable"
+    assert "runs: 1" in (resolution.parent / "killed.md").read_text()
+    assert "no interrupted run" in record().stderr and len(rows()) == before + 1
+    status, summary = dialog(env, ("--undo",), (PROMPT, b"y\n"))
+    assert status == 0 and "killed.undo" in summary, summary
+
+    # Shebang options apply; ones we cannot honour are refused before a prompt.
+    for name, shebang in (("strict", "#!/bin/bash -e"), ("strict-env", "#!/usr/bin/env -S bash -eu -o pipefail")):
+        script(name, "false\necho CONTINUED", shebang=shebang)
+        status, summary = dialog(env, (name,), (PROMPT, b"y\n"))
+        assert status == 1 and "CONTINUED" not in last_log(), last_log()
+    script("odd", "echo x", shebang="#!/bin/bash -c")
+    status, summary = dialog(env, ("odd",))
+    assert status == 1 and "unsupported Bash option" in summary, summary
+
+    # Changed data files block; other pending scripts are only reported.
+    (scripts / "data").write_text("OLD\n")
+    git("add", "scripts/data")
+    git("commit", "-qm", "data", "--", "scripts/data")
+    (scripts / "data").write_text("NEW\n")
+    script("reader", "cat data")
+    status, summary = dialog(env, ("reader",))
+    assert status == 1 and "not in the snapshot: 'data'" in summary and "[y/N]" not in summary, summary
+    git("add", "scripts/data")
+    git("commit", "-qm", "data", "--", "scripts/data")
+    status, summary = dialog(env, ("reader",), (PROMPT, b"y\n"))
+    assert status == 0 and "NEW" in last_log() and "Not included (uncommitted): 'odd'" in summary, summary
+    script("caller", "bash odd")
+    status, summary = dialog(env, ("caller",))
+    assert status == 1 and "not in the snapshot: 'odd'" in summary, summary
+
+    # A change script needs an undo; a declared read-only script does not.
+    script("no-undo", "echo x", undo=False)
+    status, summary = dialog(env, ("no-undo",))
+    assert status == 1 and "missing no-undo.undo" in summary and "[y/N]" not in summary, summary
+    script("scan", "# sysop: read-only\necho x", undo=False)
+    status, summary = dialog(env, ("scan",), (PROMPT, b"y\n"))
+    assert status == 0 and "declared read-only" in summary and rows()[-1][7] == "readonly", summary
+
+    # Typeahead is discarded. "d" shows the pinned content without letting it
+    # control the terminal, and does not count as consent.
+    script("shown", "echo REVIEW-ME # \x1b[2K\u202e")
+    (scripts / ".gitattributes").write_text("* -diff\n")
+    git("add", "scripts/.gitattributes")
+    git("commit", "-qm", "attributes", "--", "scripts/.gitattributes")
+    count = len(rows())
+    status, summary = dialog(env, ("shown",), (PROMPT, b"d\ny\n"), (PROMPT, b"n\n"), typeahead=b"y\n")
+    assert status == 1 and "declined" in summary and len(rows()) == count, summary
+    assert "+echo REVIEW-ME" in summary and "\\x1b[2K\\u202e" in summary and "\x1b" not in summary, summary
+    assert hashlib.sha256((scripts / "shown").read_bytes()).hexdigest() in summary
+    assert "scripts/shown.undo" in summary, summary
 
 print("sysop-sudo terminal tests passed")

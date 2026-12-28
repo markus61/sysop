@@ -7,8 +7,8 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-export OKF_SCANNER="${OKF_SCANNER:-$HOME/.agents/skills/okf-consume/scripts/scan.py}"
-export OKF_VALIDATOR="${OKF_VALIDATOR:-$HOME/.agents/skills/okf-generate/scripts/validate.py}"
+export OKF_SCANNER="${OKF_SCANNER:-$root/share/sysop/okf/scan.py}"
+export OKF_VALIDATOR="${OKF_VALIDATOR:-$root/share/sysop/okf/validate.py}"
 if [[ ! -r "$OKF_SCANNER" ]]; then
     echo "Missing OKF scanner: $OKF_SCANNER (install okf-consume or set OKF_SCANNER)" >&2
     exit 1
@@ -146,10 +146,12 @@ touch "$tmp/prefix/share/sysop/systemd/sysop-opencode.service" \
       "$tmp/prefix/share/sysop/pi/sysop-approval.ts"
 make -C "$root" install PREFIX="$tmp/prefix" >"$tmp/install.log"
 check "install requests an owner-run project update" grep -Fq 'sysop-init" --update' "$tmp/install.log"
-check "Debian configure requests an owner-run project update" bash -o pipefail -c 'sh "$1" configure | grep -F "/usr/bin/sysop-init --update"' _ "$root/packaging/postinst"
+check "Debian configure requests an owner-run project update" bash -o pipefail -c 'sh "$1" configure | grep -F "/usr/bin/sysop-init --update"' _ "$root/packaging/postinst-bundle"
 check "install puts kb in place" test -x "$tmp/prefix/bin/kb"
 check "install puts sysop-sudo in place" test -x "$tmp/prefix/bin/sysop-sudo"
-check "install ships the opt-in Pi delivery extension" test -r "$tmp/prefix/share/sysop/pi/sysop-delivery.ts"
+check "bundle install excludes the Pi delivery extension" test ! -e "$tmp/prefix/share/sysop/pi/sysop-delivery.ts"
+check "installed OKF tools work without skill installs or overrides" env -u OKF_SCANNER -u OKF_VALIDATOR OKF_BUNDLE="$project/bundle" "$tmp/prefix/bin/kb" validate
+check "installed scanner works without skill installs or overrides" env -u OKF_SCANNER -u OKF_VALIDATOR OKF_BUNDLE="$project/bundle" "$tmp/prefix/bin/kb" scan --json
 check "install removes the retired Pi approval extension" test ! -e "$tmp/prefix/share/sysop/pi/sysop-approval.ts"
 check "install removes retired OpenCode payloads and empty service directory" bash -c '
     test ! -e "$1/systemd" &&

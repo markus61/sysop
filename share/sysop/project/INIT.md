@@ -64,14 +64,14 @@ echo "SYSOP_PATH=${SYSOP_PATH:-} OKF_BUNDLE=${OKF_BUNDLE:-}"   # system-wide set
 grep -E '^(SYSOP_PATH|OKF_BUNDLE)=' /etc/environment   # same, as stored on disk
 command -v kb jq git make bash python3           # required for make check
 python3 -c 'import yaml'                        # PyYAML for the OKF validator
-test -r "${OKF_VALIDATOR:-$HOME/.agents/skills/okf-generate/scripts/validate.py}"
+kb validate                                     # uses the bundled OKF validator
 command -v etckeeper                             # needed to track /etc (AGENTS.md)
 git rev-parse --show-toplevel                    # must be this repository
-test -r "${OKF_SCANNER:-$HOME/.agents/skills/okf-consume/scripts/scan.py}"
+kb scan --json                                  # uses the bundled OKF scanner
 ```
 
 - `make check` requires `kb`, `git`, `make`, `bash`, Python 3.9+ with PyYAML,
-  and the `okf-generate` skill's validator. Discovery also requires the
+  and the bundled `okf-generate` validator. Discovery uses the bundled
   `okf-consume` scanner (`OKF_SCANNER` overrides its path); `kb findings` uses
   `jq`. `kb` must be on the caller's PATH; see `bundle/documentation/install.md`
   and `bundle/documentation/kb.md`. `okn` is retired and must not be installed

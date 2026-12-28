@@ -4,8 +4,8 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-export OKF_SCANNER="${OKF_SCANNER:-$HOME/.agents/skills/okf-consume/scripts/scan.py}"
-export OKF_VALIDATOR="${OKF_VALIDATOR:-$HOME/.agents/skills/okf-generate/scripts/validate.py}"
+export OKF_SCANNER="${OKF_SCANNER:-$root/share/sysop/okf/scan.py}"
+export OKF_VALIDATOR="${OKF_VALIDATOR:-$root/share/sysop/okf/validate.py}"
 export PATH="$root/bin:$PATH"
 export SYSOP_PATH="$tmp/machine project"
 unset OKF_BUNDLE

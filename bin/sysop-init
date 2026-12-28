@@ -185,16 +185,16 @@ if (( ${#missing[@]} )); then
 fi
 pi_bin="${PI_BIN:-pi}"
 command -v -- "$pi_bin" >/dev/null ||
-    echo "missing Pi executable: $pi_bin (install Pi from https://pi.dev and put pi on PATH, or set PI_BIN)"
+    echo "note: missing Pi executable: $pi_bin (not required on remotes; install Pi for local agent runs, or set PI_BIN)"
 if command -v python3 >/dev/null && ! python3 -c 'import sys, yaml; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then
     echo "OKF validation needs Python 3.9+ with PyYAML (Debian: python3-yaml)"
 fi
-validator="${OKF_VALIDATOR:-$HOME/.agents/skills/okf-generate/scripts/validate.py}"
+validator="${OKF_VALIDATOR:-$share/okf/validate.py}"
 [[ -r "$validator" ]] ||
-    echo "missing OKF validator: $validator (install the okf-generate skill or set OKF_VALIDATOR)"
-scanner="${OKF_SCANNER:-$HOME/.agents/skills/okf-consume/scripts/scan.py}"
+    echo "missing OKF validator: $validator (reinstall sysop-bundle or set OKF_VALIDATOR)"
+scanner="${OKF_SCANNER:-$share/okf/scan.py}"
 [[ -r "$scanner" ]] ||
-    echo "missing OKF scanner: $scanner (install the okf-consume skill or set OKF_SCANNER)"
+    echo "missing OKF scanner: $scanner (reinstall sysop-bundle or set OKF_SCANNER)"
 command -v etckeeper >/dev/null ||
     echo "note: etckeeper is not installed. Root scripts commit /etc with it when present; INIT.md step 5 adds a script that installs it."
 
