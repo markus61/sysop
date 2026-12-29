@@ -4,7 +4,7 @@
 // Edit the copy in the package, not the one in a workspace.
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import {
   type ExtensionAPI, type BashOperations,
   createBashTool, createReadTool, createWriteTool, createEditTool,
@@ -146,11 +146,18 @@ export default function (pi: ExtensionAPI) {
     },
   });
   const guide = join(localRoot, "INIT.md");
+  // Pi lists the skills of this computer in the prompt; hosts do not have them.
+  let skills: { filePath: string; baseDir: string }[] = [];
+  const isSkillFile = (p: string) => isAbsolute(p) && skills.some(({ filePath, baseDir }) =>
+    resolve(p) === resolve(filePath) ||
+    // A skill that is a single .md file does not own the directory around it.
+    (basename(filePath) === "SKILL.md" && resolve(p).startsWith(resolve(baseDir) + sep)));
   const read = createReadTool(localRoot);
-  pi.registerTool({ ...read, description: read.description + ` Reads from ${host}, not local files. Only INIT.md comes from the local sysop-agent package.`,
+  pi.registerTool({ ...read, description: read.description + ` Reads from ${host}, not local files. Only INIT.md and the files of the listed skills come from this computer.`,
     promptSnippet: `Read files on ${host} via SSH`,
     async execute(id, params, signal, update) {
-      // The one local file: hosts have no agent instructions of their own.
+      // The only local files: hosts have no agent instructions of their own.
+      if (!configError && isSkillFile(params.path)) return read.execute(id, params, signal, update);
       if (!configError && mapPath(params.path) === join(remoteRoot, "INIT.md")) {
         return read.execute(id, { ...params, path: guide }, signal, update);
       }
@@ -180,7 +187,8 @@ export default function (pi: ExtensionAPI) {
     if (!remoteTools.has(event.toolName)) return { block: true, reason: "Tool not routed to the SSH target. Use remote bash/read/write/edit." };
   });
   pi.on("user_bash", () => ({ operations: bashOps }));
-  pi.on("before_agent_start", (event) => ({
-    systemPrompt: event.systemPrompt + `\n\n${configError ?? `SSH workspace: ${host}:${remoteRoot}. bash/read/write/edit operate ONLY on ${host}; the host name is checked before each operation.`} Stop on any SSH or host name failure; never fall back to local tools. Relative paths are relative to the remote directory; absolute paths are remote paths. GUI Files/Git/Terminal panels are not remote. Use bash for remote search and listing. Cancelling disconnects the client but cannot guarantee that remote processes ended.`,
-  }));
+  pi.on("before_agent_start", (event) => {
+    skills = event.systemPromptOptions?.skills ?? [];
+    return { systemPrompt: event.systemPrompt + `\n\n${configError ?? `SSH workspace: ${host}:${remoteRoot}. bash/read/write/edit operate ONLY on ${host}; the host name is checked before each operation.`} Stop on any SSH or host name failure; never fall back to local tools. Relative paths are relative to the remote directory; absolute paths are remote paths. Exception: read loads the files of the listed skills from this computer. They do not exist on the host, so bash cannot run their scripts; use kb there instead of the OKF scripts. GUI Files/Git/Terminal panels are not remote. Use bash for remote search and listing. Cancelling disconnects the client but cannot guarantee that remote processes ended.` };
+  });
 }

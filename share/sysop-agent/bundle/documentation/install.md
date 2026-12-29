@@ -160,7 +160,9 @@ has uncommitted changes. Repeat it after updating sysop on the workstation.
 Open `~/.sysop/server-01` as a workspace in Pi. Its `bash`, `read`, `write` and
 `edit` tools run on the host; other tools are disabled. Every operation first
 checks the host name, so a changed alias stops the work instead of moving it.
-Agent instructions stay on the workstation. `add` converts a workspace made by
+Agent instructions and skills stay on the workstation: `read` loads `INIT.md` and
+the files of loaded skills from there. Scripts of skills do not run on the host.
+`add` converts a workspace made by
 hand and keeps its files in `.pi/backup-<time>/`. `sysop-agent-install` updates
 the package files in all workspaces.
 

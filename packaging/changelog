@@ -1,3 +1,11 @@
+sysop (0.4.1) unstable; urgency=medium
+
+  * Read the files of loaded skills from the workstation in a remote
+    workspace. Before, Pi looked for them on the host and failed.
+  * Tell the agent that scripts of skills do not run on the host.
+
+ -- sysop maintainers <root@localhost>  Tue, 29 Dec 2026 15:16:25 +0100
+
 sysop (0.4.0) unstable; urgency=medium
 
   * Deliver results from other hosts: in a remote workspace the Pi extension

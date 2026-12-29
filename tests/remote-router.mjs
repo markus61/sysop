@@ -54,11 +54,31 @@ try {
   await call("edit", { path: name, edits: [{ oldText: "alpha", newText: "ALPHA" }] });
   assert.match(text(await call("read", { path: join(project, name) })), /^ALPHA/);
 
-  // The guide is the only file from this computer, also if the host has one.
+  // The guide comes from this computer, also if the host has one.
   writeFileSync(join(project, "INIT.md"), "OUTDATED ON HOST\n");
   for (const path of ["INIT.md", join(project, "INIT.md")]) assert.match(text(await call("read", { path })), /LOCAL GUIDE/);
   assert.match(text(await call("bash", { command: "cat INIT.md" })), /OUTDATED/);
   await fails(call("read", { path: "AGENTS.md" }));
+
+  // So do the files of loaded skills, but nothing next to them. The fake host
+  // shares this file system, so count SSH calls to see where a read went.
+  const sshCalls = () => readFileSync(join(hosts, "calls"), "utf8").split("\n").length;
+  const readsLocally = async (path) => {
+    const before = sshCalls();
+    assert.match(text(await call("read", { path })), /SKILL TEXT/);
+    return sshCalls() === before;
+  };
+  const skillDir = join(base, "skills/demo");
+  mkdirSync(join(skillDir, "references"), { recursive: true });
+  const skillFiles = [join(skillDir, "SKILL.md"), join(skillDir, "references/more.md"), join(base, "skills/single.md")];
+  const others = [join(base, "skills/other.md"), join(base, "skills/demo-2.md")];
+  for (const path of [...skillFiles, ...others]) writeFileSync(path, "SKILL TEXT\n");
+  assert.equal(await readsLocally(skillFiles[0]), false, "not a loaded skill yet");
+  const { systemPrompt } = extension.handlers.get("before_agent_start")[0]({ systemPrompt: "BASE", systemPromptOptions: { skills: [
+    { filePath: skillFiles[0], baseDir: skillDir }, { filePath: skillFiles[2], baseDir: join(base, "skills") }] } });
+  assert.match(systemPrompt, /^BASE\n\nSSH workspace: alpha:/);
+  for (const path of skillFiles) assert.equal(await readsLocally(path), true, path);
+  for (const path of [...others, `${skillDir}/../other.md`]) assert.equal(await readsLocally(path), false, path);
 
   await fails(call("bash", { command: "exit 7" }), /code 7/);
   await fails(call("bash", { command: "sleep 3", timeout: 0.2 }), /timed out|timeout/i);
