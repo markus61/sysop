@@ -7,10 +7,13 @@ Depends: sysop-bundle (>= 0.3.0), bash, jq, openssh-client, util-linux
 Breaks: sysop-bundle (<< 0.3.0)
 Replaces: sysop-bundle (<< 0.3.0)
 Maintainer: sysop maintainers <root@localhost>
-Description: Pi side of sysop, for the workstation that runs the agent
- Includes the sysop wrapper, the agent instructions and pages, the
- sysop-delivery extension and sysop-agent-install, which updates Pi to the
- latest stable release and installs the extension for the calling user.
- sysop-remote sets up other hosts with the included sysop-bundle package.
- Install Pi separately. Run sysop-agent-install without sudo after installing
- or updating this package. Package installation never changes user homes.
+Description: Pi Roam side of sysop, for the workstation that runs the agent
+ Includes the sysop plugin for Pi Roam, the agent instructions and pages, the
+ sysop wrapper for the Pi CLI, and sysop-agent-install, which installs the
+ plugin for the calling user. sysop-remote installs the included sysop-bundle
+ package on other hosts.
+ .
+ Needs Pi Roam (https://pi.dev), which is not a Debian package: installation
+ stops if no user has it. Run sysop-agent-install without sudo after
+ installing or updating this package. Package installation never changes user
+ homes.

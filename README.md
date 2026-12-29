@@ -7,9 +7,10 @@ Ubuntu, Mint, Raspberry Pi OS, ...). There are two packages:
 - **`sysop-bundle`**, for every machine: `sysop-sudo`, `sysop-results`,
   `sysop-init`, `kb`, an empty knowledge bundle and the OKF scripts. It needs
   neither Pi nor agent instructions.
-- **`sysop-agent`**, only for the workstation that runs Pi: the `sysop` wrapper,
-  `AGENTS.md`, `INIT.md`, the Pi extensions, `sysop-remote` for other hosts and
-  `sysop-agent-install`, which also keeps Pi at the latest stable release. It requires `sysop-bundle`.
+- **`sysop-agent`**, only for the workstation that runs [Pi Roam](https://pi.dev): the
+  sysop plugin, `AGENTS.md`, `INIT.md`, `sysop-remote` for other hosts, the `sysop`
+  wrapper for the Pi CLI and `sysop-agent-install`. It requires `sysop-bundle` and
+  Pi Roam 1.12.0 or later; installation stops without Pi Roam.
 
 It gives every machine the same workflow:
 
@@ -36,9 +37,10 @@ belong to, and an agent writes them in that machine's project.
     make doctor                      # check runtime prerequisites
     sudo make install-bundle         # every machine
     sysop-init                       # project in $SYSOP_PATH, else ~/src/localhost
-    # Only on the workstation, after installing Pi:
+    # Only on the workstation, after installing Pi Roam:
     sudo make install-agent
-    sysop-agent-install              # update Pi, enable sysop-delivery (no sudo)
+    sysop-agent-install              # install the Pi Roam plugin (no sudo)
+    pi-roam apply                    # load it
     sysop "Follow INIT.md and document this machine"
 
 Install the agent package before `sysop-init` on the workstation, or run
@@ -99,21 +101,20 @@ Details, requirements, system-wide and `.deb` installs, update and uninstall:
 changes. Extract the desired archive and run `make install` (optionally with
 `PREFIX` and `DESTDIR`). On the agent host, run `make agent` from its archive,
 or the installed `sysop-agent-install`, as your Pi user **without sudo**.
-It updates Pi with `pi update --self` and copies/updates the extension under
-`${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/extensions/`. Use `/reload` in live Pi.
-Pi GUI embeds its own Pi and is updated separately.
+It installs the plugin under `${XDG_CONFIG_HOME:-$HOME/.config}/pi/plugins/`; load
+it with `pi-roam apply`. It also runs `pi update --self` if the Pi CLI is there.
 
 `make deb` produces `sysop-bundle_<version>_all.deb` and
 `sysop-agent_<version>_all.deb`; individual `dist-bundle`, `dist-agent`,
 `deb-bundle`, and `deb-agent` targets are available. Install only the bundle on
 remotes. The agent package depends on the bundle. Debian and source payload
 installation never changes user homes: after each agent package update run
-`sysop-agent-install` as your Pi user to activate the new extension.
+`sysop-agent-install` as your Pi user, then `pi-roam apply`.
 
 `make install`/`make uninstall` remain aliases for the bundle targets.
 `sudo make install-agent` installs the agent payload and installer system-wide;
 then run `sysop-agent-install` without sudo. `make uninstall-agent` removes
-that payload but leaves the user's extension copy intact.
+that payload but leaves the user's copy of the plugin.
 
 ## Layout
 
@@ -125,13 +126,16 @@ that payload but leaves the user's extension copy intact.
 | `bin/sysop-init` | Creates and updates a project (`--update`, `--no-agent`, `--no-git`). |
 | `bin/kb` | The bundle reader and checker, installed on every machine. |
 | `share/sysop/project/` | The commit hooks (`kb check`, `Pi-Session` trailer) and `scripts/README.md`. |
-| `share/sysop-agent/` | `AGENTS.md`, `INIT.md`, the `sysop-root-change` and `sysop-docs` skills, agent rules, the `install` and `sysop` pages, and the Pi extension. |
+| `share/sysop-agent/` | `AGENTS.md`, `INIT.md`, the `sysop-root-change` and `sysop-docs` skills, agent rules, and the `install` and `sysop` pages. |
 | `share/sysop/bundle/` | Skeleton bundle: router, stub `localhost.md`, empty indexes for users, findings and resolutions, and the `kb` page. |
 | `share/sysop/VERSION` | Package version. |
 | `tests/run.sh`, `tests/kb.sh`, `tests/pi-wrapper.sh` | Smoke, filesystem/scanner and Pi integration tests (`make test`) using temporary state and mock agents and checks that agent runs never switch accounts. |
-| `bin/sysop-remote` | Creates Pi workspaces for other hosts, installs `sysop-bundle` there and checks them. |
-| `bin/sysop-agent-install` | Updates Pi and installs/updates delivery for the calling user. |
+| `bin/sysop-remote` | Installs `sysop-bundle` on other hosts and checks them. |
+| `bin/sysop-agent-install` | Installs/updates the Pi Roam plugin for the calling user, and updates the Pi CLI if there is one. |
+| `packaging/preinst-agent` | Stops the installation of `sysop-agent` where no user has Pi Roam. |
 | `share/sysop/okf/` | Vendored scanner, validator and Apache-2.0 license. |
+| `share/sysop-agent/roam/` | The Pi Roam plugin. `sysop-agent-install` adds `texts.ts` with the agent instructions. |
+| `tests/roam.sh` | Runs the plugin in Pi Roam's own test server. Not part of `make test`: it downloads about 450 MB once. |
 | `packaging/control-{bundle,agent}.in` | Independent Debian package definitions. |
 
 ## Portability
@@ -191,38 +195,27 @@ secrets. Use `--no-result` to keep one in the log. Undo uses the session of the
 original apply. Results nobody collects are removed after 30 days, when a later
 run queues one; the log stays.
 
-To receive results, enable the extension once as your Pi user, without sudo:
+The sysop plugin for Pi Roam receives them. While a session is open, it follows
+`sysop-results --follow <session-id>` on the machine the session works on, adds the
+result to the session and starts a turn, or queues it if the agent is busy. The
+result leaves the outbox only after Pi has stored it, so it arrives when a closed
+session is opened again. `sysop-results --list` shows what is waiting. One-shot
+`sysop` runs do not receive results.
 
-```sh
-make agent                       # from checkout or agent tarball
-sysop-agent-install              # or after installing sysop-agent
-```
-
-It copies the extension to `~/.pi/agent/extensions/`, replacing an older copy
-or symlink. Use `/reload` in a running session. While a session is open in the
-Pi TUI, Pi GUI or RPC, the extension follows
-`sysop-results --follow <session-id>`. Pi adds the result to the session and
-starts a turn, or queues a follow-up if it is busy. The result leaves the outbox
-only after Pi has saved it, so closing or killing Pi loses nothing: it arrives
-when the session is opened again. If the session is open twice, one window
-receives the results and the other takes over when it closes.
-
-`/sysop-delivery` in Pi shows the status and adds results that were discarded
-because you cleared Pi's queue. `sysop-results --list` shows what is waiting.
-One-shot `sysop` runs do not receive results.
+The plugin also gives agents the sysop rules in every sysop project, on any machine
+and without agent files there. See
+[its README](share/sysop-agent/roam/README.md).
 
 ### Other hosts
 
 ```sh
-sysop-remote add server-01       # Pi workspace in ~/.sysop/server-01
 sysop-remote install server-01   # sysop-bundle and project on the host (asks for sudo)
-sysop-remote check               # all hosts
+sysop-remote check server-01
 ```
 
-Open the workspace in Pi. Its tools run on the host over SSH, and results come
-back the same way: Pi runs `ssh server-01 sysop-results --follow <session-id>`
-while the session is open. The host never connects to the workstation. Pi stays
-on the workstation; the host gets no agent files. Requirements and details:
+Then add the host in Pi Roam as an SSH host and start a session in its sysop
+project. The host never connects to the workstation and gets no agent files.
+Requirements and details:
 [install.md](share/sysop-agent/bundle/documentation/install.md#set-up-another-host).
 
 ## Pi usage

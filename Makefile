@@ -10,7 +10,7 @@ AGENTDIR := $(DESTDIR)$(PREFIX)/share/sysop-agent
 # Every machine gets the bundle. Only the workstation that runs Pi needs the agent.
 BUNDLE_BIN := sysop-sudo sysop-results sysop-init kb
 AGENT_BIN := sysop sysop-remote sysop-agent-install
-SHELLS := bin/sysop bin/sysop-init bin/sysop-agent-install bin/kb share/sysop/project/.githooks/pre-commit tests/run.sh tests/pi-wrapper.sh tests/kb.sh tests/distributions.sh
+SHELLS := bin/sysop bin/sysop-init bin/sysop-agent-install bin/kb share/sysop/project/.githooks/pre-commit tests/run.sh tests/pi-wrapper.sh tests/kb.sh tests/distributions.sh tests/roam.sh
 
 .PHONY: help check test doctor install install-bundle install-agent agent uninstall uninstall-bundle uninstall-agent dist dist-bundle dist-agent deb deb-bundle deb-agent clean
 
@@ -20,8 +20,8 @@ help:
 		'make test           Run smoke and integration tests' \
 		'make doctor         Check runtime tools and bundled OKF scripts' \
 		'make install        Alias for install-bundle (remote tools; PREFIX/DESTDIR honoured)' \
-		'make install-agent  Install the sysop wrapper, agent instructions and Pi extension' \
-		'make agent          Update Pi and enable/update delivery for this user (no sudo)' \
+		'make install-agent  Install the sysop wrapper, agent instructions and Pi Roam plugin (needs Pi Roam)' \
+		'make agent          Install/update the Pi Roam plugin for this user (no sudo)' \
 		'make uninstall      Remove bundle tools (uninstall-agent removes agent payload)' \
 		'make deb            Build sysop-bundle and sysop-agent Debian packages' \
 		'make dist           Build separate bundle and agent tarballs from current files' \
@@ -39,7 +39,7 @@ test:
 	@bash tests/distributions.sh
 
 doctor:
-	@for t in bash git make jq kb "$${PI_BIN:-pi}" sudo ssh flock setpriv python3 etckeeper dpkg-deb; do \
+	@for t in bash git make jq kb "$${PI_ROAM_BIN:-pi-roam}" "$${PI_BIN:-pi}" sudo ssh flock setpriv python3 etckeeper dpkg-deb; do \
 		if path=$$(command -v -- "$$t") && test -f "$$path" && test -x "$$path"; then printf '  ok       %s\n' "$$t"; \
 		else printf '  missing  %s\n' "$$t"; fi; done
 	@if python3 -c 'import sys, yaml; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then \
@@ -47,7 +47,7 @@ doctor:
 	@for script in "$${OKF_VALIDATOR:-$(CURDIR)/share/sysop/okf/validate.py}" "$${OKF_SCANNER:-$(CURDIR)/share/sysop/okf/scan.py}"; do \
 		if test -r "$$script"; then printf '  ok       %s\n' "$$script"; else printf '  missing  %s\n' "$$script"; fi; done
 	@echo 'Bundle: Python 3.9+ with PyYAML, git, make, jq, bash, sudo and util-linux. OKF scripts included.'
-	@echo 'Agent: install Pi and configure credentials as your user; run make agent without sudo.'
+	@echo 'Agent: install Pi Roam (and the Pi CLI for the sysop command) and configure credentials as your user; run make agent without sudo.'
 	@echo 'Remote execution, bundle creation and validation do not require Pi.'
 
 install: install-bundle
@@ -65,15 +65,16 @@ ifeq ($(DESTDIR),)
 endif
 
 install-agent:
+	@test -n "$(DESTDIR)" || sh packaging/preinst-agent install
 	install -d $(BINDIR) $(AGENTDIR)
 	install -m 755 $(addprefix bin/,$(AGENT_BIN)) $(BINDIR)/
-	rm -rf $(addprefix $(AGENTDIR)/,project bundle pi)
-	cp -a share/sysop-agent/project share/sysop-agent/bundle share/sysop-agent/pi share/sysop/VERSION $(AGENTDIR)/
+	rm -rf $(addprefix $(AGENTDIR)/,project bundle pi roam)
+	cp -a share/sysop-agent/project share/sysop-agent/bundle share/sysop-agent/roam share/sysop/VERSION $(AGENTDIR)/
 	# sysop-remote installs this on other hosts. "make deb" builds it.
 	rm -f $(AGENTDIR)/sysop-bundle_*.deb
 	@deb="dist/sysop-bundle_$(VERSION)_all.deb"; if test -f "$$deb"; then install -m 644 "$$deb" $(AGENTDIR)/; \
 	else echo "note: $$deb not built; sysop-remote install will need --deb (or run make deb first)"; fi
-	@echo 'As your Pi user (without sudo), run "$(PREFIX)/bin/sysop-agent-install" to update Pi and enable/update delivery.'
+	@echo 'As your Pi user (without sudo), run "$(PREFIX)/bin/sysop-agent-install" to install/update the Pi Roam plugin.'
 
 agent:
 	@bin/sysop-agent-install
@@ -86,7 +87,7 @@ uninstall-bundle:
 uninstall-agent:
 	rm -f $(addprefix $(BINDIR)/,$(AGENT_BIN))
 	rm -rf $(AGENTDIR)
-	@echo 'User extension copies remain; remove ~/.pi/agent/extensions/sysop-delivery.ts separately if desired.'
+	@echo 'The plugin in your home remains; remove ~/.config/pi/plugins/sysop-roam separately if desired.'
 
 dist: dist-bundle dist-agent
 dist-bundle dist-agent:
@@ -94,6 +95,7 @@ dist-bundle dist-agent:
 	$(MAKE) --no-print-directory install-$(patsubst dist-%,%,$@) DESTDIR=$(CURDIR)/build/$@ PREFIX=/usr
 	cp packaging/distribution.mk build/$@/usr/Makefile
 	cp README.md build/$@/usr/README.md
+	test $@ != dist-agent || cp packaging/preinst-agent build/$@/usr/check-pi-roam
 	mkdir -p dist
 	tar -czf dist/sysop-$(patsubst dist-%,%,$@)-$(VERSION).tar.gz --transform='s,^usr,sysop-$(patsubst dist-%,%,$@)-$(VERSION),' -C build/$@ usr
 	@echo dist/sysop-$(patsubst dist-%,%,$@)-$(VERSION).tar.gz
@@ -107,6 +109,7 @@ deb-bundle deb-agent:
 	install -d -m 755 build/$@/DEBIAN build/$@/usr/share/doc/sysop-$(patsubst deb-%,%,$@)
 	sed 's/@VERSION@/$(VERSION)/g' packaging/control-$(patsubst deb-%,%,$@).in > build/$@/DEBIAN/control
 	install -m 755 packaging/postinst-$(patsubst deb-%,%,$@) build/$@/DEBIAN/postinst
+	test ! -f packaging/preinst-$(patsubst deb-%,%,$@) || install -m 755 packaging/preinst-$(patsubst deb-%,%,$@) build/$@/DEBIAN/preinst
 	gzip -n -9c packaging/changelog > build/$@/usr/share/doc/sysop-$(patsubst deb-%,%,$@)/changelog.gz
 	cd build/$@ && find usr -type f -print0 | LC_ALL=C sort -z | xargs -0 md5sum > DEBIAN/md5sums
 	find build/$@ -type d -exec chmod 755 {} +

@@ -1,41 +1,85 @@
 #!/usr/bin/env bash
-# Bring the calling user's Pi to the latest stable release and enable or update
-# sysop-delivery. Never run with sudo.
+# Install or update the sysop plugin in the calling user's Pi Roam, and bring
+# the Pi CLI, which the sysop wrapper uses, to its latest stable release. Never
+# run with sudo.
 set -euo pipefail
 
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-    echo 'Usage: sysop-agent-install [--no-pi-update] (as your Pi user, without sudo; PI_BIN overrides pi)'
+    echo 'Usage: sysop-agent-install [--no-pi-update] (as your Pi user, without sudo; PI_ROAM_BIN and PI_BIN override pi-roam and pi)'
     exit 0
 fi
 update_pi=true
 if [[ ${1:-} == --no-pi-update ]]; then update_pi=false; shift; fi
 [[ $# == 0 ]] || { echo 'sysop-agent-install: unexpected arguments' >&2; exit 2; }
 [[ -z ${SUDO_USER:-} ]] || { echo 'sysop-agent-install: run as your Pi user, without sudo' >&2; exit 1; }
-pi_bin="${PI_BIN:-pi}"
-pi_path="$(command -v -- "$pi_bin")" || {
-    echo "sysop-agent-install: Pi not found: $pi_bin; install Pi from https://pi.dev or set PI_BIN" >&2
+
+# The oldest Pi Roam with everything the plugin uses.
+minimum=1.12.0
+roam="$(command -v -- "${PI_ROAM_BIN:-pi-roam}")" || roam="$HOME/.local/bin/pi-roam"
+[[ -f $roam && -x $roam ]] || {
+    echo 'sysop-agent-install: Pi Roam not found; install it from https://pi.dev or set PI_ROAM_BIN' >&2
     exit 1
 }
-[[ -f $pi_path && -x $pi_path ]] || { echo "sysop-agent-install: not a Pi executable: $pi_path" >&2; exit 1; }
-if [[ $update_pi == true ]]; then
-    # Pi's own updater follows its stable channel. Offline is not a reason to
-    # leave the extension outdated.
-    "$pi_path" update --self ||
-        echo 'sysop-agent-install: WARNING: could not update Pi; run "pi update" later' >&2
+version="$("$roam" --version)" && [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || {
+    echo "sysop-agent-install: cannot read the version of $roam" >&2
+    exit 1
+}
+[[ $(printf '%s\n' "$minimum" "${BASH_REMATCH[0]}" | sort -V | head -n 1) == "$minimum" ]] || {
+    echo "sysop-agent-install: Pi Roam $version is too old; the plugin needs $minimum or later" >&2
+    exit 1
+}
+echo "Pi Roam $version"
+
+if pi_path="$(command -v -- "${PI_BIN:-pi}")"; then
+    if [[ $update_pi == true ]]; then
+        # Pi's own updater follows its stable channel. Offline is not a reason
+        # to leave the plugin outdated.
+        "$pi_path" update --self ||
+            echo 'sysop-agent-install: WARNING: could not update Pi; run "pi update" later' >&2
+    fi
+    echo "Pi $("$pi_path" --version)"
+else
+    echo 'note: Pi CLI not found; only the "sysop" command needs it'
 fi
-echo "Pi $("$pi_path" --version)"
-here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
-source="$here/../share/sysop-agent/pi/sysop-delivery.ts"
-[[ -r $source ]] || { echo "sysop-agent-install: extension not found: $source" >&2; exit 1; }
-# Pi's conventional user extension directory; respect its agent-dir override.
-destination="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/extensions"
-mkdir -p "$destination"
-# Replace a previous symlink without overwriting its target. Atomic replacement
-# also keeps a live Pi session from reading a partially copied extension.
-tmp="$(mktemp "$destination/.sysop-delivery.XXXXXX")"
-trap 'rm -f "$tmp"' EXIT
-install -m 644 "$source" "$tmp"
-mv -fT "$tmp" "$destination/sysop-delivery.ts"
-echo "Installed/updated $destination/sysop-delivery.ts"
-"$here/sysop-remote" refresh
-echo 'In a running Pi session, use /reload; otherwise start Pi normally.'
+
+# A plugin in the folder every Pi Roam of this user loads. It carries the agent
+# instructions, so machines do not need them.
+share="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../share/sysop-agent"
+[[ -r $share/roam/plugin.json ]] || { echo "sysop-agent-install: plugin not found: $share/roam" >&2; exit 1; }
+config="${XDG_CONFIG_HOME:-$HOME/.config}/pi"
+mkdir -p "$config/plugins"
+# Build it beside the plugin folder: Pi Roam reads every folder in there.
+new="$(mktemp -d "$config/.sysop-roam.XXXXXX")"
+trap 'rm -rf "$new"' EXIT
+cp "$share"/roam/* "$new/"
+python3 - "$share/project" "$new/texts.ts" <<'PY'
+import json, pathlib, sys
+project, output = map(pathlib.Path, sys.argv[1:])
+read = lambda name: (project / name).read_text(encoding="utf-8")
+agents = read("AGENTS.md")
+for heading in ("# Local System Administration Project\n", "## Context first\n"):
+    if agents.count(heading) != 1:
+        sys.exit("sysop-agent-install: the packaged AGENTS.md does not have the expected sections")
+texts = {"INIT.md": read("INIT.md")}
+for skill in ("sysop-root-change", "sysop-docs"):
+    texts[skill] = read(f".agents/skills/{skill}/SKILL.md")
+output.write_text("// Written by sysop-agent-install from the sysop-agent package. Do not edit.\n" + "".join(
+    f"export const {name} = {json.dumps(value, indent=1)};\n"
+    for name, value in (("AGENTS", agents), ("REMOTE", read("ROAM.md")), ("TEXTS", texts))), encoding="utf-8")
+PY
+chmod 755 "$new"
+plugin="$config/plugins/sysop-roam"
+if diff -rq "$new" "$plugin" >/dev/null 2>&1; then
+    echo "The plugin is up to date: $plugin"
+else
+    rm -rf "$plugin"
+    mv -T "$new" "$plugin"
+    echo "Installed/updated $plugin"
+    echo 'Load it with "pi-roam apply", or with Apply on the Plugins page.'
+fi
+
+# Before 0.6.0 this script installed an extension for the Pi CLI and Pi GUI.
+old="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/extensions/sysop-delivery.ts"
+if [[ -e $old || -L $old ]]; then
+    echo "note: $old is no longer updated. Pi CLI and Pi GUI sessions still use it for results. Remove it when you work only in Pi Roam."
+fi

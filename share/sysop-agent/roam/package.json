@@ -1,0 +1,16 @@
+{
+	"name": "sysop-roam",
+	"version": "0.6.0",
+	"private": true,
+	"description": "Administer machines with sysop: brings the results of root scripts into the session, and gives agents the sysop rules on any machine without installing them there.",
+	"keywords": [
+		"pi-roam-plugin"
+	],
+	"type": "module",
+	"exports": {
+		"./contract": "./contract.ts"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-roam": "^1.12.0"
+	}
+}

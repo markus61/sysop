@@ -5,6 +5,7 @@ BIN := $(DESTDIR)$(PREFIX)/bin
 SHARE := $(DESTDIR)$(PREFIX)/share
 .PHONY: install uninstall agent help
 install:
+	@if test -z "$(DESTDIR)" && test -f check-pi-roam; then sh ./check-pi-roam install; fi
 	install -d "$(BIN)" "$(SHARE)"
 	install -m 755 bin/* "$(BIN)/"
 	@set -eu; if test -d share/sysop-package; then \
@@ -15,7 +16,7 @@ install:
 		echo 'Run sysop-init as the project owner; save changes before sysop-init --update.'; \
 	else \
 		rm -rf "$(SHARE)/sysop-agent"; cp -a share/sysop-agent "$(SHARE)/"; \
-		echo 'Run sysop-agent-install as your Pi user, without sudo, to update Pi and enable delivery.'; \
+		echo 'Run sysop-agent-install as your Pi user, without sudo, to install/update the Pi Roam plugin.'; \
 	fi
 uninstall:
 	@for command in bin/*; do rm -f "$(BIN)/$${command##*/}"; done
@@ -24,4 +25,4 @@ agent:
 	@bin/sysop-agent-install
 help:
 	@echo 'make install [PREFIX=/usr/local] [DESTDIR=staging]; make uninstall with the same prefix.'
-	@echo 'Agent tarball: make agent (without sudo) updates Pi and installs/updates your extension.'
+	@echo 'Agent tarball: make agent (without sudo) installs/updates the Pi Roam plugin.'

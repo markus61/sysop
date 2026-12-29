@@ -16,8 +16,8 @@ sources:
     resource: file://@SYSOP_BIN@-results
     title: sysop-results
   - id: delivery
-    resource: file:share/sysop-agent/pi/sysop-delivery.ts
-    title: Pi result delivery extension
+    resource: file:share/sysop-agent/roam/delivery.ts
+    title: Result delivery in the Pi Roam plugin
 ---
 
 # Overview
@@ -141,18 +141,13 @@ register. Undo uses the original apply's session. The result has the action,
 commit, exit status, log path and the last 12,000 bytes of output, which become
 model context; `--no-result` keeps them in the log.[^runner]
 
-While the session is open in the Pi TUI, Pi GUI or RPC with the
-`sysop-delivery.ts` extension, `sysop-results --follow` hands it the result. Pi
-adds it to the session and starts a turn. It leaves the outbox only after Pi has
-saved it, so a closed session receives it when it is opened again. Uncollected
-results are removed after 30 days, when a later run queues one.
-`/sysop-delivery` in Pi shows the status.[^results][^delivery]
-
-In a workspace of `sysop-remote`, the extension follows the outbox of that host
-over SSH instead. The workstation always opens the connection. After an
-interruption it reconnects, and the results have waited on the host. See
-[Install](install.md#set-up-another-host). One-shot `sysop` runs do not receive
-results.[^delivery]
+While the session is open in Pi Roam, the sysop plugin follows the outbox of the
+machine the session works on with `sysop-results --follow`. The result arrives as
+a message and starts the agent. It leaves the outbox only after Pi has stored it,
+so a closed session receives it when it is opened again. After an interruption
+the plugin reconnects. The host never connects to the workstation. Uncollected
+results are removed after 30 days, when a later run queues one. One-shot `sysop`
+runs do not receive results.[^results][^delivery]
 
 If nothing delivers the result to your session, give the agent the target log
 path (if accessible) or a redacted summary with the exit status. To continue the
@@ -182,4 +177,4 @@ undo completed runs.[^script][^runner]
 [^script]: The sysop wrapper's Pi event processing, handoff policy, and caller-owned session state.
 [^runner]: The sysop-sudo terminal prompt, Git snapshot, sudo invocation, ledger and outbox implementation.
 [^results]: The sysop-results follower that streams queued results and removes acknowledged ones.
-[^delivery]: The Pi extension in `share/sysop-agent/pi/sysop-delivery.ts`, which follows the outbox and adds results to the live session.
+[^delivery]: The Pi Roam plugin in `share/sysop-agent/roam/`, which follows the outbox and adds results to the session.

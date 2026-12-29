@@ -1,0 +1,13 @@
+#!/bin/sh
+# sysop-agent needs Pi Roam, which is no Debian package: users install it in
+# their home. Stop before anything is unpacked when nobody here has it.
+# Also run by "make install".
+set -eu
+case "${1:-}" in install|upgrade) ;; *) exit 0 ;; esac
+if command -v "${PI_ROAM_BIN:-pi-roam}" >/dev/null 2>&1; then exit 0; fi
+for home in $(getent passwd | cut -d: -f6 | sort -u); do
+    if [ -x "$home/.local/bin/pi-roam" ]; then exit 0; fi
+done
+echo 'sysop-agent needs Pi Roam, and no user of this computer has pi-roam.' >&2
+echo 'Install it from https://pi.dev as your own user, then try again. Other machines need only sysop-bundle.' >&2
+exit 1

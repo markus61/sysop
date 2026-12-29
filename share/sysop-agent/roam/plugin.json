@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "sysop.roam",
+	"version": "0.6.0",
+	"title": "sysop",
+	"description": "Administer machines with sysop: brings the results of root scripts into the session, and gives agents the sysop rules on any machine without installing them there.",
+	"icon": "terminal"
+}

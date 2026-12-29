@@ -201,18 +201,6 @@ check "sysop-sudo --list shows undo and read-only status" bash -c "grep -q 'demo
 echo "Pi session integration"
 check "Pi wrapper sessions and failures" bash "$root/tests/pi-wrapper.sh"
 check "sysop-sudo terminal workflow" python3 "$root/tests/sysop-sudo.py"
-if command -v node >/dev/null && node -e 'if (!process.features.typescript) process.exit(1)'; then
-    check "live Pi result delivery" node "$root/tests/pi-delivery.mjs"
-    # Pi itself is not a dependency of the tests; use an installed one.
-    loader="${SYSOP_TEST_PI_LOADER:-$(find "$real_home/.pi/agent/install/releases" -path '*pi-coding-agent/dist/core/extensions/loader.js' 2>/dev/null | sort -V | tail -n 1)}"
-    if [[ -n $loader ]]; then
-        check "Pi tools run on the remote host only" node "$root/tests/remote-router.mjs" "$loader"
-    else
-        echo "  skip  remote tool routing (no Pi found; set SYSOP_TEST_PI_LOADER)"
-    fi
-else
-    echo "Skipping live Pi delivery test (requires Node with TypeScript stripping)"
-fi
 
 echo "install and uninstall"
 # Simulate an older installed payload: remove retired assets on upgrade.
@@ -221,12 +209,13 @@ touch "$tmp/prefix/share/sysop-package/systemd/sysop-opencode.service" \
       "$tmp/prefix/share/sysop-package/project/opencode.jsonc.in" \
       "$tmp/prefix/share/sysop-package/bundle/agents/opencode.md" \
       "$tmp/prefix/share/sysop-package/pi/sysop-approval.ts"
+# The tests need no Pi Roam: tests/distributions.sh covers that check.
+export PI_ROAM_BIN=true
 make -C "$root" install install-agent PREFIX="$tmp/prefix" >"$tmp/install.log"
 check "install requests an owner-run project update" grep -Fq 'sysop-init" --update' "$tmp/install.log"
 check "Debian configure requests an owner-run project update" bash -o pipefail -c 'sh "$1" configure | grep -F "/usr/bin/sysop-init --update"' _ "$root/packaging/postinst-bundle"
 check "install puts kb in place" test -x "$tmp/prefix/bin/kb"
 check "install puts sysop-sudo and sysop-results in place" test -x "$tmp/prefix/bin/sysop-sudo" -a -x "$tmp/prefix/bin/sysop-results"
-check "bundle install excludes the Pi delivery extension" test ! -e "$tmp/prefix/share/sysop-package/pi/sysop-delivery.ts"
 check "installed OKF tools work without skill installs or overrides" env -u OKF_SCANNER -u OKF_VALIDATOR OKF_BUNDLE="$project/bundle" "$tmp/prefix/bin/kb" validate
 check "installed scanner works without skill installs or overrides" env -u OKF_SCANNER -u OKF_VALIDATOR OKF_BUNDLE="$project/bundle" "$tmp/prefix/bin/kb" scan --json
 check "install removes the retired Pi approval extension" test ! -e "$tmp/prefix/share/sysop-package/pi/sysop-approval.ts"

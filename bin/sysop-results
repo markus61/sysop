@@ -2,7 +2,7 @@
 """Hand queued sysop-sudo results on this host to the Pi session that wants them.
 
 Never runs a script or sudo. "--follow SESSION" is the transport used by the
-sysop-delivery extension: it prints one JSON object per line and keeps running
+sysop plugin for Pi Roam: it prints one JSON object per line and keeps running
 until stdin closes.
 
   out: {"type": "hello", "protocol": 1}

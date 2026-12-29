@@ -31,7 +31,7 @@ System docs live in `bundle/` (OKF 0.3, `OKF_BUNDLE` overrides the path), script
 
 ## Root privileges
 
-This section and the `sysop-root-change` skill are the only places that define sudo handling, for every harness: Pi started as `sysop`, as `pi` or in pi-gui. Agent files add nothing to them except the hand-over wording.
+This section and the `sysop-root-change` skill are the only places that define sudo handling, for every harness: Pi started as `sysop`, as `pi`, in pi-gui or in Pi Roam. Agent files add nothing to them except the hand-over wording.
 
 An agent never invokes `sudo`, `sudoedit`, `doas`, `su`, `pkexec`, `sysop-sudo`, `sysop-remote install`, or a root script. Never use an absolute path, SSH, another process, or another tool to bypass that rule. The operator reviews the script, undo (if any), and resolution separately, then runs `sysop-sudo` as their normal user in a separate terminal on the named execution host and confirms there. The prompt shows a summary; `d` shows the pinned script and changes. The target's own sudo policy still applies. These are agent rules, not a full permission sandbox.
 

@@ -33,10 +33,11 @@ Two packages, by role:[^packaging]
 | Package | Where | Contents |
 |---|---|---|
 | `sysop-bundle` | Every machine | `sysop-sudo`, `sysop-results`, `sysop-init`, [kb](kb.md), the empty knowledge bundle, and the OKF scanner and validator |
-| `sysop-agent` | Only the workstation that runs Pi | The [sysop](sysop.md) wrapper, `AGENTS.md`, `INIT.md`, agent rules, this page and the sysop page, the Pi extensions, `sysop-agent-install`, and `sysop-remote` with the matching `sysop-bundle` package for other hosts |
+| `sysop-agent` | Only the workstation that runs Pi Roam | The Pi Roam plugin, `AGENTS.md`, `INIT.md`, agent rules, this page and the sysop page, the [sysop](sysop.md) wrapper for the Pi CLI, `sysop-agent-install`, and `sysop-remote` with the matching `sysop-bundle` package for other hosts |
 
 A remote needs neither Pi nor agent instructions. `sysop-agent` requires
-`sysop-bundle`. Pi itself is installed separately.
+`sysop-bundle` and Pi Roam. Pi Roam is no Debian package: install it first, as
+your own user. The installation of `sysop-agent` stops if no user has it.
 
 Findings, resolutions, root scripts and machine facts belong to each machine's
 project, not to these packages.[^packaging]
@@ -52,7 +53,8 @@ sudo policy. No agent server or systemd unit is shipped.[^wrapper][^runner]
 | `bash`, `git`, `jq`, standard GNU utilities | Project creation, checks and hooks | Debian packages; `make` and `dpkg` are needed only to install from source or build packages |
 | `sudo`, Python 3.9+ | Target-side root execution | Debian `sudo` and `python3` packages; use the target’s existing sudo policy |
 | `flock`, `setpriv` | Serialize Pi runs and launch Pi with Linux `no_new_privs` | Debian `util-linux` package |
-| Pi CLI, latest stable release | Local agent runs | Install from <https://pi.dev>; `sysop-agent-install` updates it; use a binary on your `PATH`, or set `PI_BIN` to an absolute path[^pi] |
+| Pi Roam 1.12.0 or later | `sysop-agent` | Install from <https://pi.dev> as your own user, before the package |
+| Pi CLI, latest stable release | The `sysop` command only | Install from <https://pi.dev>; `sysop-agent-install` updates it; use a binary on your `PATH`, or set `PI_BIN` to an absolute path[^pi] |
 | Pi model credentials | Model access | Configure Pi for your own account; keep secrets outside the project and bundle |
 | Project and state access | Reading and writing sessions, ledger, scripts, docs and repository objects | Use locations writable by your account; do not grant world access to conversations |
 | [kb](kb.md) and the `okf-consume` skill's scanner | Direct bundle reads, concept discovery and project checks | Both `kb` and the scanner are in `sysop-bundle` |
@@ -72,7 +74,7 @@ script path explicitly. Direct reads and `kb check` do not require the scanner.
 `make doctor` checks tools, Pi, PyYAML and the bundled scripts, but cannot prove
 credentials or project permissions work. The bundle Debian package installs
 the declared APT dependencies. Install Pi separately only on hosts where you
-run agents; make `pi` available on `PATH` or set `PI_BIN`.[^packaging][^pi]
+use the `sysop` command; make `pi` available on `PATH` or set `PI_BIN`.[^packaging][^pi]
 
 The execution host does not need Pi. Review each script separately, then run
 [`sysop-sudo`](sysop.md#terminal-confirmation) in a terminal on that host.[^runner]
@@ -85,7 +87,7 @@ For a system-local install, run these commands yourself from the package checkou
 make doctor
 make check
 sudo make install-bundle        # every machine; default PREFIX: /usr/local
-sudo make install-agent         # only where Pi runs
+sudo make install-agent         # only where Pi Roam runs
 hash -r
 command -v sysop-sudo sysop-results sysop-init kb
 ```
@@ -100,14 +102,17 @@ supported for staging. `make dist` builds independent
 the current checkout, including local changes. Extract the desired archive and
 run its `make install` with the same prefix options.[^packaging]
 
-On the workstation, install Pi and configure credentials as your own account.
-After every install or update of the agent package, run `sysop-agent-install`
-as your Pi user, **without sudo**. It updates Pi to the latest stable release
-with `pi update --self` (`--no-pi-update` skips that) and copies the extension
-to `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/extensions/sysop-delivery.ts`. Use
-Pi's `/reload` in an open session. Applications that embed their own Pi, such as
-Pi GUI, are updated separately. Package installation never changes user
+On the workstation, install Pi Roam and sign in to a model provider as your own
+account. After every install or update of the agent package, run
+`sysop-agent-install` as your Pi user, **without sudo**. It installs the plugin
+in `${XDG_CONFIG_HOME:-$HOME/.config}/pi/plugins/sysop-roam`. Load it with
+`pi-roam apply`. If the Pi CLI is there, it is updated with `pi update --self`
+(`--no-pi-update` skips that). Package installation never changes user
 homes.[^packaging]
+
+Versions before 0.6.0 installed an extension for the Pi CLI and Pi GUI,
+`~/.pi/agent/extensions/sysop-delivery.ts`. It is no longer shipped or updated.
+Remove it when you work only in Pi Roam.
 
 The Debian package is a separate install option. It uses `/usr/bin` and
 `/usr/share/sysop-package`; it does not install into `/usr/local`. Use the source
@@ -144,30 +149,27 @@ working directory; use an absolute `OKF_BUNDLE` to work from anywhere.
 
 # Set up another host
 
-Pi stays on the workstation and works on the host over SSH. The host needs
-Debian, `sudo` for your account, an entry in `~/.ssh/config` or `user@host`, a
-known host key, and a login without a password prompt. Run these on the
-workstation:[^remote]
+The agent stays on the workstation. The host needs Debian, `sudo` for your
+account, an entry in `~/.ssh/config` or `user@host`, a known host key, and a login
+without a password prompt. Run this on the workstation:[^remote]
 
 ```bash
-sysop-remote add server-01       # Pi workspace in ~/.sysop/server-01
 sysop-remote install server-01   # sysop-bundle and the project; asks for sudo there
-sysop-remote check server-01     # later, or without a name for all hosts
+sysop-remote check server-01     # later; takes several hosts
 ```
 
-`install` shows its steps and asks first. It refuses if the project on the host
-has uncommitted changes. Repeat it after updating sysop on the workstation.
-`--path` of `add` selects another project directory than
-`/usr/local/share/sysop`.
+`install` shows what the host calls itself and its steps, and asks first. It
+refuses if the project on the host has uncommitted changes. Repeat it after
+updating sysop on the workstation. `--path` selects another project directory
+than `/usr/local/share/sysop`.
 
-Open `~/.sysop/server-01` as a workspace in Pi. Its `bash`, `read`, `write` and
-`edit` tools run on the host; other tools are disabled. Every operation first
-checks the host name, so a changed alias stops the work instead of moving it.
-Agent instructions and skills stay on the workstation: `read` loads `INIT.md` and
-the files of loaded skills from there. Scripts of skills do not run on the host.
-`add` converts a workspace made by
-hand and keeps its files in `.pi/backup-<time>/`. `sysop-agent-install` updates
-the package files in all workspaces.
+Then add the host in Pi Roam: Settings of a project or Global, New, SSH host.
+Start a session on it in its sysop project. The plugin gives the agent the rules
+for that host, and results come back to the session. Roam runs its helper
+`pi-env` there; no agent instructions are copied to the host.
+
+Workspaces in `~/.sysop/<host>/` from versions before 0.6.0 are no longer updated.
+Delete them when you no longer open them. Keep `~/.sysop/outbox/`.
 
 # Create the project for a machine
 
@@ -220,7 +222,7 @@ cd /path/to/sysop
 make check
 make deb
 sudo apt install ./dist/sysop-bundle_@VERSION@_all.deb
-# Where Pi runs, install both:
+# Where Pi Roam runs, install both:
 # sudo apt install ./dist/sysop-bundle_@VERSION@_all.deb ./dist/sysop-agent_@VERSION@_all.deb
 # sysop-agent-install             # as your Pi user, without sudo
 ```
@@ -319,7 +321,7 @@ run needs undoing; `applied.tsv` determines what `sysop-sudo --undo` does next.
 command -v sysop-sudo sysop-results sysop-init kb sudo python3
 python3 -c 'import yaml'
 kb help
-# Where Pi runs, without sudo:
+# Where Pi Roam runs, without sudo:
 sysop --version
 sysop-agent-install
 # In the machine project:
@@ -345,8 +347,8 @@ Debian 11–13 or Ubuntu 20.04–24.04.
 
 [^wrapper]: The sysop wrapper's caller-owned Pi runs, configuration, session handling and agent-side privilege restrictions.
 [^init]: The sysop-init managed/seed copy rules, git setup and tool checks.
-[^packaging]: The checkout Makefile builds independent sysop-bundle and sysop-agent archives and Debian packages; install-bundle and install-agent honor PREFIX and DESTDIR. The agent installer checks Pi and copies delivery as the calling user; no package maintainer script changes user homes.
+[^packaging]: The checkout Makefile builds independent sysop-bundle and sysop-agent archives and Debian packages; install-bundle and install-agent honor PREFIX and DESTDIR. The agent package checks for Pi Roam, and sysop-agent-install installs the plugin as the calling user; no package maintainer script changes user homes.
 [^pi]: Pi's installation and CLI documentation.
 
 [^runner]: The sysop-sudo CLI and terminal confirmation workflow.
-[^remote]: `sysop-remote --help` and `share/sysop-agent/pi/sysop-remote.ts` in the package.
+[^remote]: `sysop-remote --help`, and the plugin in `share/sysop-agent/roam/` of the package.

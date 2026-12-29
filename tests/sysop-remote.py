@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""sysop-remote against fake hosts: workspaces, installation, checks."""
-import json
+"""sysop-remote against fake hosts: installation and checks."""
 import os
 from pathlib import Path
 import pty
 import select
-import shutil
 import subprocess as sp
 import tempfile
 import time
@@ -56,39 +54,22 @@ with tempfile.TemporaryDirectory() as tmp:
 
     alpha = new_host("alpha", "alpha-node")
     project = alpha / "srv/sysop"
-    workspace = home / ".sysop/alpha"
+    at = ("--path", str(project))
 
-    # Names that ssh would read as options, or that are ours, are refused.
-    for bad in ("-oProxyCommand=x", "a b", "../x", "outbox"):
-        assert "expected an SSH alias" in run("add", bad, code=2) or bad.startswith("-")
-    assert "cannot connect to nowhere" in run("add", "nowhere", code=1)
-    assert not (home / ".sysop/nowhere").exists()
-
-    out = run("add", "alpha", "--path", str(project))
-    config = json.loads((workspace / "remote.json").read_text())
-    assert config["hostname"] == "alpha-node" and config["cwd"] == str(project), config
-    assert config["env"]["SYSOP_PATH"] == str(project)
-    rules = (workspace / "AGENTS.md").read_text()
-    assert f"ssh -t alpha sysop-sudo --sysop-path {project} <script-name>" in rules
-    assert "## Root privileges" in rules and "# INSTRUCTIONS" in rules
-    for name in ("sysop-docs", "sysop-root-change"):
-        skill = f".agents/skills/{name}/SKILL.md"
-        assert (workspace / skill).read_bytes() == (ROOT / "share/sysop-agent/project" / skill).read_bytes()
-    assert "@HOST@" not in rules and "configs on localhost" not in rules
-    assert (workspace / ".pi/extensions/sysop-remote.ts").read_bytes() == \
-        (ROOT / "share/sysop-agent/pi/sysop-remote.ts").read_bytes()
-    assert (home / ".sysop").stat().st_mode & 0o777 == 0o700
-    assert "wrote" not in run("add", "alpha"), "a second run changes nothing and keeps the path"
-    assert run("list") == f"alpha  alpha-node:{project}\n"
-    out = run("check", "alpha", code=1)
-    assert "PROBLEM  sysop-bundle is not installed -> sysop-remote install alpha" in out, out
+    # Names that ssh would read as options are refused, and odd paths.
+    for bad in ("-oProxyCommand=x", "a b", "../x"):
+        run("check", bad, code=2)
+    assert "expected an absolute path" in run("check", "alpha", "--path", "/srv/a b", code=2)
+    assert "cannot connect to nowhere" in run("check", "nowhere", code=1)
+    out = run("check", "alpha", *at, code=1)
+    assert f"PROBLEM  sysop-bundle is not installed -> sysop-remote install alpha --path {project}" in out, out
 
     # Installation: needs a terminal and a yes, then does everything.
-    assert "needs a terminal" in run("install", "alpha", code=1)
-    code, out = terminal("install", "alpha", answer=b"\n")
+    assert "needs a terminal" in run("install", "alpha", *at, code=1)
+    code, out = terminal("install", "alpha", *at, answer=b"\n")
     assert code == 1 and "nothing was changed" in out and not (alpha / "sudo-calls").exists(), out
-    code, out = terminal("install", "alpha")
-    assert code == 0 and "PROBLEM" not in out, out
+    code, out = terminal("install", "alpha", *at)
+    assert code == 0 and "PROBLEM" not in out and "On alpha, which calls itself alpha-node" in out, out
     calls = (alpha / "sudo-calls").read_text().splitlines()
     assert calls[0].startswith("apt-get install --yes /tmp/sysop-install.") and len(calls) == 2, calls
     assert (alpha / "version").read_text().strip() == VERSION
@@ -97,55 +78,23 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not (project / "AGENTS.md").exists() and not (project / ".agents").exists() and not (project / "bundle/agents").exists()
     directory = calls[0].split()[-1].rsplit("/", 1)[0]
     assert not Path(directory).exists(), "the uploaded package is removed"
-    assert "PROBLEM" not in run("check")
+    assert "PROBLEM" not in run("check", "alpha", *at)
 
     # Uncommitted work on the host is never mixed with an update.
     (project / "scripts/new").write_text("x")
-    code, out = terminal("install", "alpha")
+    code, out = terminal("install", "alpha", *at)
     assert code == 1 and "uncommitted changes" in out and len((alpha / "sudo-calls").read_text().splitlines()) == 2, out
     (project / "scripts/new").unlink()
-    code, out = terminal("install", "alpha")
+    code, out = terminal("install", "alpha", *at)
     assert code == 0 and "sysop-init --update" in out, out
 
-    # The alias suddenly means another machine.
-    uname = alpha / "bin/uname"
-    text = uname.read_text()
-    uname.write_text(text.replace("alpha-node", "impostor"))
-    assert "wrong host: alpha is impostor" in run("check", "alpha", code=1)
-    code, out = terminal("install", "alpha")
-    assert code == 1 and "wrong host" in out, out
-    assert "repeat with --hostname impostor" in run("add", "alpha", code=1)
-    uname.write_text(text)
-    (alpha / "offline").touch()
-    assert "cannot connect to alpha" in run("check", "alpha", code=1)
-    (alpha / "offline").unlink()
-
-    # Converting a workspace made by hand keeps its files and settings.
-    new_host("beta", "beta")
-    hand = home / ".sysop/beta"
-    (hand / ".pi/extensions").mkdir(parents=True)
-    (hand / ".pi/extensions/beta.ts").write_text("old extension")
-    (hand / ".pi/notes.md").write_text("notes")
-    (hand / "AGENTS.md").write_text("old rules")
-    (hand / "remote.json").write_text(json.dumps({"host": "beta", "cwd": "/home/me", "env": {
-        "SYSOP_PATH": "/srv/beta", "PATH": "/custom:/usr/bin", "EVIL": "x"}}))
-    assert "beta: made by hand, not changed" in run("refresh") and (hand / "AGENTS.md").read_text() == "old rules"
-    run("add", "beta")
-    config = json.loads((hand / "remote.json").read_text())
-    assert config["cwd"] == "/srv/beta" and config["env"]["PATH"] == "/custom:/usr/bin" and "EVIL" not in config["env"]
-    assert [path.name for path in (hand / ".pi/extensions").iterdir()] == ["sysop-remote.ts"]
-    backup = next((hand / ".pi").glob("backup-*"))
-    assert (backup / ".pi/extensions/beta.ts").read_text() == "old extension"
-    assert (backup / "AGENTS.md").read_text() == "old rules" and (backup / ".pi/notes.md").exists()
-
-    # Package updates reach all workspaces without a connection.
-    (workspace / "AGENTS.md").write_text("stale")
-    (hosts / "alpha/offline").touch()
-    calls = (hosts / "calls").read_text()
-    assert f"wrote {workspace / 'AGENTS.md'}" in run("refresh")
-    assert (workspace / "AGENTS.md").read_text() == rules and (hosts / "calls").read_text() == calls
+    # Several hosts: one that is away does not hide the others.
+    (new_host("beta", "beta") / "offline").touch()
+    out = run("check", "beta", "alpha", *at, code=1)
+    assert "cannot connect to beta" in out and "connected to alpha-node" in out, out
+    assert not (home / ".sysop").exists(), "nothing is kept on this computer"
     # Connections never prompt, forward, or accept unknown hosts.
-    for call in calls.splitlines():
+    for call in (hosts / "calls").read_text().splitlines():
         assert "StrictHostKeyChecking=yes" in call and "ClearAllForwardings=yes" in call, call
         assert "BatchMode=yes" in call or " -t " in call, call
 
