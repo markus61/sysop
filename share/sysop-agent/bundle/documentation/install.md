@@ -21,6 +21,9 @@ sources:
   - id: runner
     resource: file://@SYSOP_BIN@-sudo
     title: sysop-sudo
+  - id: remote
+    resource: file://@SYSOP_BIN@-remote
+    title: sysop-remote
 ---
 
 # Overview
