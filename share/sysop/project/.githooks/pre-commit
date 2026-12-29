@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
 # Validate the OKF bundle and its links before every commit.
 set -euo pipefail
+# The repository outlives the package: it must stay usable after its removal.
+command -v kb >/dev/null || { echo 'sysop: kb is not installed; bundle not checked' >&2; exit 0; }
 OKF_BUNDLE="$(cd "$(dirname "$0")/.." && pwd)/bundle" exec kb check

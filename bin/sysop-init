@@ -51,7 +51,14 @@ if ! mkdir -p "$target" 2>/dev/null || [[ ! -w $target ]]; then
     printf '  sudo install -d -o %q -g %q %q\n' "$(id -un)" "$(id -gn)" "$target" >&2
     exit 1
 fi
-target="$(cd "$target" && pwd)"
+target="$(cd "$target" && pwd -P)"
+for payload in "$share" "$agent_share"; do
+    payload="$(realpath -m -- "$payload")"
+    if [[ $target/ == "$payload"/* ]]; then
+        echo "sysop-init: $target belongs to the package and is replaced on updates; use another directory" >&2
+        exit 1
+    fi
+done
 
 sysop_bin="$here/sysop"
 

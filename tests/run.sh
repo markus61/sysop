@@ -179,29 +179,29 @@ fi
 
 echo "install and uninstall"
 # Simulate an older installed payload: remove retired assets on upgrade.
-mkdir -p "$tmp/prefix/share/sysop/"{systemd,project,bundle/agents,pi}
-touch "$tmp/prefix/share/sysop/systemd/sysop-opencode.service" \
-      "$tmp/prefix/share/sysop/project/opencode.jsonc.in" \
-      "$tmp/prefix/share/sysop/bundle/agents/opencode.md" \
-      "$tmp/prefix/share/sysop/pi/sysop-approval.ts"
+mkdir -p "$tmp/prefix/share/sysop-package/"{systemd,project,bundle/agents,pi}
+touch "$tmp/prefix/share/sysop-package/systemd/sysop-opencode.service" \
+      "$tmp/prefix/share/sysop-package/project/opencode.jsonc.in" \
+      "$tmp/prefix/share/sysop-package/bundle/agents/opencode.md" \
+      "$tmp/prefix/share/sysop-package/pi/sysop-approval.ts"
 make -C "$root" install install-agent PREFIX="$tmp/prefix" >"$tmp/install.log"
 check "install requests an owner-run project update" grep -Fq 'sysop-init" --update' "$tmp/install.log"
 check "Debian configure requests an owner-run project update" bash -o pipefail -c 'sh "$1" configure | grep -F "/usr/bin/sysop-init --update"' _ "$root/packaging/postinst-bundle"
 check "install puts kb in place" test -x "$tmp/prefix/bin/kb"
 check "install puts sysop-sudo and sysop-results in place" test -x "$tmp/prefix/bin/sysop-sudo" -a -x "$tmp/prefix/bin/sysop-results"
-check "bundle install excludes the Pi delivery extension" test ! -e "$tmp/prefix/share/sysop/pi/sysop-delivery.ts"
+check "bundle install excludes the Pi delivery extension" test ! -e "$tmp/prefix/share/sysop-package/pi/sysop-delivery.ts"
 check "installed OKF tools work without skill installs or overrides" env -u OKF_SCANNER -u OKF_VALIDATOR OKF_BUNDLE="$project/bundle" "$tmp/prefix/bin/kb" validate
 check "installed scanner works without skill installs or overrides" env -u OKF_SCANNER -u OKF_VALIDATOR OKF_BUNDLE="$project/bundle" "$tmp/prefix/bin/kb" scan --json
-check "install removes the retired Pi approval extension" test ! -e "$tmp/prefix/share/sysop/pi/sysop-approval.ts"
+check "install removes the retired Pi approval extension" test ! -e "$tmp/prefix/share/sysop-package/pi/sysop-approval.ts"
 check "install removes retired OpenCode payloads and empty service directory" bash -c '
     test ! -e "$1/systemd" &&
     test ! -e "$1/project/opencode.jsonc.in" &&
     test ! -e "$1/bundle/agents/opencode.md"
-' _ "$tmp/prefix/share/sysop"
+' _ "$tmp/prefix/share/sysop-package"
 check "installed sysop-init finds its data" bash -c "'$tmp/prefix/bin/sysop-init' --update '$project' >/dev/null 2>&1"
 check "installed sysop reports its version" bash -c "'$tmp/prefix/bin/sysop' --version | grep -q '^sysop [0-9]'"
 make -C "$root" uninstall uninstall-agent PREFIX="$tmp/prefix" >/dev/null
-check "uninstall removes everything" test ! -e "$tmp/prefix/bin/sysop" -a ! -e "$tmp/prefix/bin/sysop-sudo" -a ! -e "$tmp/prefix/bin/sysop-results" -a ! -e "$tmp/prefix/bin/kb" -a ! -e "$tmp/prefix/share/sysop"
+check "uninstall removes everything" test ! -e "$tmp/prefix/bin/sysop" -a ! -e "$tmp/prefix/bin/sysop-sudo" -a ! -e "$tmp/prefix/bin/sysop-results" -a ! -e "$tmp/prefix/bin/kb" -a ! -e "$tmp/prefix/share/sysop-package"
 
 # A default /usr/local installation must not overwrite the default machine project.
 local_prefix="$tmp/staging/usr/local"

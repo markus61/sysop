@@ -91,7 +91,7 @@ The commands are installed in `/usr/local/bin`. The templates go in
 `/usr/local/share/sysop-package`, separate from the default machine project
 `/usr/local/share/sysop`. The installer does not update the machine project.
 For a per-user install, run `make install PREFIX="$HOME/.local"` without sudo.
-For any other prefix the templates go in `$PREFIX/share/sysop`. `DESTDIR` is
+Any other prefix also uses `$PREFIX/share/sysop-package`. `DESTDIR` is
 supported for staging. `make dist` builds independent
 `sysop-bundle-@VERSION@.tar.gz` and `sysop-agent-@VERSION@.tar.gz` archives from
 the current checkout, including local changes. Extract the desired archive and
@@ -107,7 +107,7 @@ Pi GUI, are updated separately. Package installation never changes user
 homes.[^packaging]
 
 The Debian package is a separate install option. It uses `/usr/bin` and
-`/usr/share/sysop`; it does not install into `/usr/local`. Use the source
+`/usr/share/sysop-package`; it does not install into `/usr/local`. Use the source
 install above if you want the commands in `/usr/local/bin`.[^packaging]
 
 **After installation:** if a project already exists, [refresh it as the
@@ -275,8 +275,10 @@ sudo make uninstall             # system-local install; use the same PREFIX
 # Agent payload: sudo make uninstall-agent (or sudo apt remove sysop-agent)
 ```
 
-This removes the commands and package payload. Projects, per-account
-configuration, Pi credentials and state remain. Delete state only when no root
+This removes the commands and package payload. **Projects stay as they are**,
+with their git history, also after `apt purge`; so do per-account configuration,
+Pi credentials and state. You can still commit in a project; its hook then skips
+`kb check` with a warning. Delete a project yourself if you no longer need it. Delete state only when no root
 run needs undoing; `applied.tsv` determines what `sysop-sudo --undo` does next.
 
 # Verify

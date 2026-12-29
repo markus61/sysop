@@ -3,9 +3,9 @@ PREFIX  ?= /usr/local
 DESTDIR ?=
 VERSION := $(shell cat share/sysop/VERSION)
 BINDIR  := $(DESTDIR)$(PREFIX)/bin
-# /usr/local/share/sysop is a longstanding machine project, not payload.
-PAYLOAD := $(if $(filter /usr/local,$(abspath $(PREFIX))),sysop-package,sysop)
-DATADIR := $(DESTDIR)$(PREFIX)/share/$(PAYLOAD)
+# Never share/sysop, with any prefix: that is where machine projects live, and
+# installing or uninstalling must not touch one.
+DATADIR := $(DESTDIR)$(PREFIX)/share/sysop-package
 AGENTDIR := $(DESTDIR)$(PREFIX)/share/sysop-agent
 # Every machine gets the bundle. Only the workstation that runs Pi needs the agent.
 BUNDLE_BIN := sysop-sudo sysop-results sysop-init kb

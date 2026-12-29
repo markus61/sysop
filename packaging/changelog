@@ -1,3 +1,12 @@
+sysop (0.3.2) unstable; urgency=medium
+
+  * Keep the package files in share/sysop-package with every prefix. Before,
+    make install and uninstall could delete a project in <prefix>/share/sysop.
+  * Let a project commit after the package was removed.
+  * Test that removing or purging the packages leaves projects untouched.
+
+ -- sysop maintainers <root@localhost>  Tue, 29 Dec 2026 12:31:00 +0100
+
 sysop (0.3.1) unstable; urgency=medium
 
   * Commits in a machine project name the Pi session behind them in a

@@ -48,7 +48,7 @@ For an existing project, **save your local changes, then run**
 `/usr/local/bin/sysop-init --update /path/to/project` as the project owner
 (not with sudo). Review the diff, run `kb check` in that project, and start
 with `sysop --new`. The package does not update projects during installation.
-Templates live in `/usr/local/share/sysop-package`, not in the default project
+Templates live in `<prefix>/share/sysop-package`, never in the default project
 `/usr/local/share/sysop`. The `.deb` installs in `/usr/bin`; use the source
 install above for `/usr/local/bin`.
 
