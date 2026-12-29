@@ -1,6 +1,6 @@
 {
 	"name": "sysop-roam",
-	"version": "0.6.0",
+	"version": "0.7.0",
 	"private": true,
 	"description": "Administer machines with sysop: brings the results of root scripts into the session, and gives agents the sysop rules on any machine without installing them there.",
 	"keywords": [

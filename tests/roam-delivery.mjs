@@ -102,4 +102,18 @@ assert.ok(remote.includes(`ssh -t me@server sysop-sudo --sysop-path '${project}'
 assert.ok(remote.includes("## Root privileges") && !/@[A-Z]+@/.test(remote));
 assert.ok(instructions(found, "My server", false).includes(`ssh -t ${host} sysop-sudo`));
 assert.ok(!instructions(found, "This device", true).includes("## Root privileges"));
-console.log("  ok    Pi Roam plugin: delivery, results, project lookup and rules");
+// A page: its title in each way YAML writes one line, footnotes as numbers outside code, and no frontmatter.
+const { linkedPage, pageOf } = await import(join(plugin, "page.ts"));
+const titled = (title) => pageOf(`---\ntype: X\ntitle: ${title}\n---\n\nbody\n`).title;
+assert.deepEqual(['"a: \\"b\\""', "'it''s'", "plain # note", "", ">"].map(titled), ['a: "b"', "it's", "plain", undefined, undefined]);
+assert.deepEqual(pageOf("# No frontmatter\n"), { title: undefined, body: "# No frontmatter\n" });
+assert.equal(
+  pageOf("---\ntype: X\n---\none[^b] two[^a] `x[^b]`\n```sh\n[^a]: code\n```\n[^b]: See `[^a]`\n[^a]: more[^b]").body,
+  "one<sup>1</sup> two<sup>2</sup> `x[^b]`\n```sh\n[^a]: code\n```\n\n<sup>1</sup> See `[^a]`\n\n<sup>2</sup> more<sup>1</sup>",
+);
+// A link: from the bundle's root, from the page's folder, a folder's index; never out of the bundle.
+const from = (link) => linkedPage("findings/a.md", link);
+assert.deepEqual(["/system/os.md#x", "b.md", "../users/m%20m.md", "/findings/", "./"].map(from),
+  ["system/os.md", "findings/b.md", "users/m m.md", "findings/index.md", "findings/index.md"]);
+for (const link of ["../../etc/x.md", "/../x.md", "#part", "x.png", "%zz.md", ""]) assert.equal(from(link), undefined, link);
+console.log("  ok    Pi Roam plugin: delivery, results, project lookup, rules and pages");

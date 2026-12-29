@@ -203,7 +203,8 @@ session is opened again. `sysop-results --list` shows what is waiting. One-shot
 `sysop` runs do not receive results.
 
 The plugin also gives agents the sysop rules in every sysop project, on any machine
-and without agent files there. See
+and without agent files there. For people, it adds a Knowledge tab to a session: it
+searches the machine's bundle with `kb` and opens the pages found. See
 [its README](share/sysop-agent/roam/README.md).
 
 ### Other hosts

@@ -14,6 +14,10 @@ runs Pi.
   upwards.
 - **Instructions.** `sysop__roam__rules__read` gives agents `sysop-root-change`, `sysop-docs` and `INIT.md` on demand.
   Switch it under Agent tools in a place's Settings.
+- **Knowledge.** A tab in a session's area (its "+" menu) with a search box. The text goes to `kb scan --grep` on the
+  machine the conversation works on, which looks for it literally, in any case, in the whole bundle. The tab lists the
+  names of the concepts found; a name opens its page, and links between pages work. Searching takes Use on the machine,
+  as a terminal there does. Pages are read through Pi Roam's own file access. Nothing is kept.
 - **Terminals.** In a sysop project the agents can't open or type into terminals, because `sysop-sudo` takes its
   confirmation from one. This is a guard, not a sandbox: `bash` can still start programs as your user.
 

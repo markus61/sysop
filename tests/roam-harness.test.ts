@@ -5,11 +5,14 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writ
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, type FolderPath, until } from "@earendil-works/pi-roam/v1";
-import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
+import { BACKGROUND_CONTEXT as context, type FolderPath, type ThingId, until } from "@earendil-works/pi-roam/v1";
+import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { OneThing } from "@earendil-works/pi-roam/v1/server";
 import {
 	builtInPlugin,
+	owner,
+	type PagePerson,
+	person,
 	TEST_MODEL_PROVIDER,
 	type TestHarness,
 	type TestServer,
@@ -18,12 +21,15 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 
+import { Knowledge } from "./plugin/knowledge.ts";
+
 const PLUGIN = process.env.SYSOP_ROAM_PLUGIN!;
 const home = mkdtempSync(join(tmpdir(), "sysop-roam-"));
 const project = join(home, "project");
 const outbox = join(home, ".sysop/outbox");
 let t: TestServer;
 let h: TestHarness;
+let machine: ThingId;
 
 const saw: string[] = [];
 /** The model's next answer, recording the messages it was sent. */
@@ -47,6 +53,22 @@ function queue(run: string, session: string, output: string) {
 	renameSync(join(home, run), join(outbox, `${run}.json`));
 }
 
+function concept(name: string, title: string, text: string) {
+	const frontmatter = `type: Finding\ntitle: ${JSON.stringify(title)}\nstatus: stable`;
+	writeFileSync(join(project, `bundle/${name}.md`), `---\n${frontmatter}\n---\n\n${text}\n`);
+}
+/** The names `who` finds for `query` in `folder`. */
+const search = (who: PagePerson, query: string, folder = join(project, "scripts")) =>
+	t.host.root(
+		async (ctx) => {
+			const knowledge = await ctx.get(Knowledge, { workspace: h.workspace, machine: machine as MachineId });
+			const found = await knowledge.search({ folder, query }, ctx);
+			return found.kind === "found" ? found.concepts.map(({ title }) => title) : found.kind;
+		},
+		context,
+		{ principal: who },
+	);
+
 before(async () => {
 	process.env.HOME = home;
 	mkdirSync(outbox, { recursive: true, mode: 0o700 });
@@ -56,8 +78,10 @@ before(async () => {
 	mkdirSync(join(project, "scripts"));
 	writeFileSync(join(project, "bundle/index.md"), "");
 	writeFileSync(join(project, "bundle/localhost.md"), "");
+	concept("swap", "Swap isn't configured", "Neither a disk nor zram.");
+	concept("odd", "Prices", "It costs $(touch pwned) and --json.");
 	t = await testServer({ plugins: [PLUGIN, TEST_MODEL_PROVIDER] }, context);
-	const machine = await t.host.root(
+	machine = await t.host.root(
 		async (ctx) => until((await ctx.get(OneThing, { kind: ThisDevice.name })).thing, (id) => id !== "", ctx),
 		context,
 	);
@@ -123,4 +147,30 @@ it("leaves other sessions' results, and delivers after a restart what came meanw
 	await wait(() => !existsSync(join(outbox, "run-3.json")), "the result is delivered by the next worker");
 	assert.ok(existsSync(join(outbox, "run-2.json")));
 	assert.deepEqual(h.errors, []);
+});
+
+it("searches the bundle with the machine's kb, for people who may use the machine", async () => {
+	const me = await owner(t, context);
+	assert.deepEqual(await search(me, "ZRAM"), ["Swap isn't configured"]);
+	assert.deepEqual(await search(me, "no such text"), []);
+	// The text is only ever searched for: no shell and no option of kb reads it.
+	assert.deepEqual(await search(me, "$(touch pwned)"), ["Prices"]);
+	assert.deepEqual(await search(me, "--json"), ["Prices"]);
+	assert.deepEqual(await search(me, "isn't"), ["Swap isn't configured"]);
+	assert.ok(!existsSync(join(project, "pwned")) && !existsSync(join(project, "scripts/pwned")));
+	assert.equal(await search(me, "swap", home), "no-project");
+	const editor = await person(t, { name: "Eda", in: [h.workspace], role: "editor" }, context);
+	assert.deepEqual(await search(editor, "zram"), ["Swap isn't configured"]);
+	const watcher = await person(t, { name: "Vic", in: [h.workspace], role: "participant" }, context);
+	await assert.rejects(search(watcher, "zram"), /needs Use on the machine/);
+	const stranger = await person(t, { name: "Sam" }, context);
+	await assert.rejects(search(stranger, "zram"));
+});
+
+it("says why a search failed", async () => {
+	const me = await owner(t, context);
+	writeFileSync(join(project, "bundle/broken.md"), "---\ntype: [\n---\nzram\n");
+	assert.deepEqual(await search(me, "disk"), ["Swap isn't configured"], "a broken page hides no other");
+	rmSync(join(project, "bundle/broken.md"));
+	await assert.rejects(search(me, "zram", join(home, "gone")), /sysop: /);
 });

@@ -1,3 +1,13 @@
+sysop (0.7.0) unstable; urgency=medium
+
+  * Add a Knowledge tab to sessions in Pi Roam. It searches the knowledge
+    bundle with kb on the machine the session works on, lists the names of
+    the concepts found and opens their pages. Links between pages work.
+  * Searching takes Use on the machine in Pi Roam. Pages are read through Pi
+    Roam's own file access. Hosts need nothing new, and nothing is stored.
+
+ -- sysop maintainers <root@localhost>  Wed, 30 Dec 2026 00:08:11 +0100
+
 sysop (0.6.0) unstable; urgency=medium
 
   * Add a plugin for Pi Roam. It brings the results of root scripts into the

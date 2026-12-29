@@ -165,7 +165,8 @@ than `/usr/local/share/sysop`.
 
 Then add the host in Pi Roam: Settings of a project or Global, New, SSH host.
 Start a session on it in its sysop project. The plugin gives the agent the rules
-for that host, and results come back to the session. Roam runs its helper
+for that host, and results come back to the session. Its Knowledge tab searches
+the bundle of that host and opens the pages. Roam runs its helper
 `pi-env` there; no agent instructions are copied to the host.
 
 Workspaces in `~/.sysop/<host>/` from versions before 0.6.0 are no longer updated.

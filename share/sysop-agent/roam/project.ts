@@ -1,4 +1,5 @@
 // Whether a session works in a sysop project, and what its agent is told there.
+import { FIND_PROJECT } from "./project-probe.ts";
 import { AGENTS, REMOTE } from "./texts.ts";
 
 export interface Project {
@@ -10,18 +11,11 @@ export interface Project {
 	readonly instructed: boolean;
 }
 
-/** Looks for a project in the working folder and the ones above it. Prints nothing without one. */
-export const PROBE = `
-dir=$(pwd -P) || exit 1
-while :; do
-	if [ -f "$dir/bundle/index.md" ] && [ -f "$dir/bundle/localhost.md" ] && [ -d "$dir/scripts" ]; then
-		if [ -f "$dir/AGENTS.md" ]; then own=yes; else own=no; fi
-		printf 'sysop-project\\n%s\\n%s\\n%s\\n' "$own" "$(uname -n)" "$dir"
-		exit 0
-	fi
-	[ "$dir" = / ] && exit 0
-	dir=$(dirname "$dir")
-done`;
+/** Says which project the working folder is in. Prints nothing without one. */
+export const PROBE = `${FIND_PROJECT}
+[ -n "$dir" ] || exit 0
+if [ -f "$dir/AGENTS.md" ]; then own=yes; else own=no; fi
+printf 'sysop-project\\n%s\\n%s\\n%s\\n' "$own" "$(uname -n)" "$dir"`;
 
 export function parseProbe(output: string): Project | undefined {
 	const [mark, own, host, root] = output.split("\n");

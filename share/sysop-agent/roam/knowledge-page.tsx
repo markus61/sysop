@@ -1,0 +1,152 @@
+// A page of the bundle in the Knowledge tab, read through Pi Roam's own file access (`Files`), so by its rules on who
+// reaches what. Drawn by its Markdown, which shows raw HTML as text. Links to other pages of the bundle open in the tab.
+import {
+	Markdown,
+	type MarkdownHeadingProps,
+	type MarkdownLinkProps,
+	markdownComponents,
+} from "@earendil-works/elanor-markdown/react";
+import { Button, Heading, Text } from "@earendil-works/elanor-react";
+import { appendedPath, type SessionId, withAbortSignal } from "@earendil-works/pi-roam/v1";
+import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
+import { Files } from "@earendil-works/pi-roam/v1/files";
+import { ArrowBackIcon, ErrorLine, NotAvailable, useAction, useHeld, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { createContext, use, useEffect, useEffectEvent, useMemo, useState } from "react";
+import type { OpenedPage } from "./knowledge-tab.tsx";
+import { messages } from "./messages.ts";
+import { linkedPage, pageOf } from "./page.ts";
+
+const NO_MEMBERS = [] as const;
+const PAGE = { display: "flex", flexDirection: "column", flex: 1, minHeight: 0, gap: 12 } as const;
+const SCROLLED = { flex: 1, minHeight: 0, overflow: "auto", overflowWrap: "anywhere", userSelect: "text" } as const;
+const LINK = {
+	all: "unset",
+	color: "var(--semantic-color-text-link)",
+	cursor: "pointer",
+	textDecoration: "underline",
+} as const;
+
+/** The page links are read from, and what opens one: a component of the Markdown takes no more props. */
+const Links = createContext<{ readonly from: string; readonly open: (path: string) => void } | undefined>(undefined);
+const COMPONENTS = { link: PageLink, heading: PageHeading };
+/** The page's own headings, below its title: their levels and sizes by depth. */
+const LEVEL = { 1: 3, 2: 4, 3: 5, 4: 6, 5: 6, 6: 6 } as const;
+const SIZE = { 1: 5, 2: 6, 3: 6, 4: 6, 5: 6, 6: 6 } as const;
+
+type Loaded =
+	| { readonly kind: "text"; readonly text: string }
+	| { readonly kind: "not-text" }
+	| { readonly kind: "failed"; readonly error: string };
+
+export function KnowledgePage({
+	session,
+	machine,
+	page,
+	onOpen,
+	onBack,
+}: {
+	readonly session: SessionId;
+	readonly machine: MachineId;
+	readonly page: OpenedPage;
+	readonly onOpen: (path: string) => void;
+	readonly onBack: () => void;
+}) {
+	const { t } = useMessages(messages);
+	const hold = useHeld(Files, { workspace: session, machine }, NO_MEMBERS);
+	const files = hold.kind === "ready" ? hold.held.plain : undefined;
+	const action = useAction(hold.kind === "ready" ? hold.held : undefined);
+	const [loaded, setLoaded] = useState<Loaded>();
+	const path = appendedPath(page.bundle, page.path);
+	const read = useEffectEvent((file: string, signal: AbortSignal) =>
+		action.overlap((ctx) => files!.read({ path: file }, withAbortSignal(signal, ctx))),
+	);
+	const ready = files !== undefined;
+	useEffect(() => {
+		if (!ready || path === undefined) return;
+		const aborted = new AbortController();
+		void read(path, aborted.signal).then((result) => {
+			if (aborted.signal.aborted) return;
+			setLoaded(
+				result.kind === "failed"
+					? result
+					: result.value.kind === "text"
+						? { kind: "text", text: result.value.text }
+						: { kind: "not-text" },
+			);
+		});
+		return () => aborted.abort();
+	}, [ready, path]);
+	return (
+		<div data-sysop-page={page.path} style={PAGE}>
+			<div>
+				<Button density="compact" hierarchy="tertiary" iconStart={<ArrowBackIcon />} onClick={onBack}>
+					{t("back")}
+				</Button>
+			</div>
+			<div style={SCROLLED}>
+				{hold.kind === "failed" ? (
+					<ErrorLine text={hold.error} />
+				) : hold.kind === "unavailable" ? (
+					hold.why === undefined ? <NotAvailable /> : <Text>{hold.why}</Text>
+				) : loaded === undefined ? (
+					<Text>{t("loading")}</Text>
+				) : loaded.kind === "failed" ? (
+					<ErrorLine text={loaded.error} />
+				) : loaded.kind === "not-text" ? (
+					<Text>{t("notText")}</Text>
+				) : (
+					<PageText onOpen={onOpen} path={page.path} text={loaded.text} />
+				)}
+			</div>
+		</div>
+	);
+}
+
+function PageText({
+	path,
+	text,
+	onOpen,
+}: {
+	readonly path: string;
+	readonly text: string;
+	readonly onOpen: (path: string) => void;
+}) {
+	const { title, body } = useMemo(() => pageOf(text), [text]);
+	const links = useMemo(() => ({ from: path, open: onOpen }), [path, onOpen]);
+	return (
+		<Links value={links}>
+			{title === undefined ? null : (
+				<div style={{ marginBottom: 16 }}>
+					<Heading level={2} size={4}>
+						{title}
+					</Heading>
+				</div>
+			)}
+			<Markdown components={COMPONENTS} text={body} />
+		</Links>
+	);
+}
+
+function PageHeading({ depth, children }: MarkdownHeadingProps) {
+	return (
+		<Heading level={LEVEL[depth]} size={SIZE[depth]}>
+			{children}
+		</Heading>
+	);
+}
+
+const WebLink = markdownComponents.link;
+
+/** A web or mail link as Pi Roam draws it; one to a page of the bundle opens it here; any other is its words. */
+function PageLink(props: MarkdownLinkProps) {
+	const links = use(Links);
+	const { target, children } = props;
+	if (target.kind === "web") return <WebLink {...props} />;
+	const path = links && linkedPage(links.from, target.raw);
+	if (links === undefined || path === undefined) return children;
+	return (
+		<button data-sysop-link={path} onClick={() => links.open(path)} style={LINK} type="button">
+			{children}
+		</button>
+	);
+}
