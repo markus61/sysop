@@ -1,4 +1,10 @@
+import { formatTime } from "@earendil-works/pi-roam/v1";
 import { sysopPlugin } from "./plugin.ts";
+
+/** A day as it is written: one without a time is that day everywhere. */
+const DAY: Intl.DateTimeFormatOptions = { dateStyle: "medium" };
+const WRITTEN_DAY: Intl.DateTimeFormatOptions = { dateStyle: "medium", timeZone: "UTC" };
+const day = (time: string) => formatTime(Date.parse(time), /^\d{4}-\d\d-\d\d$/.test(time) ? WRITTEN_DAY : DAY);
 
 export const messages = sysopPlugin.messages({
 	en: {
@@ -19,6 +25,15 @@ export const messages = sysopPlugin.messages({
 		searchFailed: "kb could not search this machine's knowledge.",
 		back: "Back",
 		notText: "This page can't be shown here.",
+		stable: "Stable",
+		draft: "Draft",
+		deprecated: "Deprecated",
+		humanReviewed: "Reviewed by a person",
+		machineConfirmed: "Confirmed by a machine",
+		unverified: "Unverified",
+		stale: "Out of date",
+		changed: (time: string) => `Changed ${day(time)}`,
+		noFacts: "Status and age can't be read.",
 	},
 	de: {
 		kindTitle: "sysop-Regeln",
@@ -38,5 +53,14 @@ export const messages = sysopPlugin.messages({
 		searchFailed: "kb konnte das Wissen dieser Maschine nicht durchsuchen.",
 		back: "Zurück",
 		notText: "Diese Seite kann hier nicht angezeigt werden.",
+		stable: "Stabil",
+		draft: "Entwurf",
+		deprecated: "Veraltet",
+		humanReviewed: "Von einem Menschen geprüft",
+		machineConfirmed: "Maschinell bestätigt",
+		unverified: "Ungeprüft",
+		stale: "Nicht mehr aktuell",
+		changed: (time: string) => `Geändert am ${day(time)}`,
+		noFacts: "Status und Alter sind nicht lesbar.",
 	},
 });

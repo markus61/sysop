@@ -167,6 +167,31 @@ it("searches the bundle with the machine's kb, for people who may use the machin
 	await assert.rejects(search(stranger, "zram"));
 });
 
+it("tells how far to trust a page, as kb judges it", async () => {
+	const page = (name: string, frontmatter: string) =>
+		writeFileSync(join(project, `bundle/${name}.md`), `---\ntype: Finding\ntitle: ${name}\n${frontmatter}\n---\n\nx\n`);
+	page("old", 'status: draft\nstale_after: "2020-01-01"\ngenerated: { by: "pi/x", at: "2019-05-04T10:00:00Z" }');
+	page("checked", 'generated: { by: "pi/x", at: "2026-01-01" }\nverified: [{ by: "human:eda", at: "2026-01-02" }]');
+	const me = await owner(t, context);
+	const facts = (path: string) =>
+		t.host.root(
+			async (ctx) => {
+				const knowledge = await ctx.get(Knowledge, { workspace: h.workspace, machine: machine as MachineId });
+				return knowledge.facts({ folder: join(project, "bundle"), path }, ctx);
+			},
+			context,
+			{ principal: me },
+		);
+	assert.deepEqual(await facts("old.md"), {
+		status: "draft", trust: "unverified", stale: true, changed: "2019-05-04T10:00:00Z",
+	});
+	assert.deepEqual(await facts("checked.md"), {
+		status: "stable", trust: "human-reviewed", stale: false, changed: "2026-01-01",
+	});
+	assert.equal(await facts("index.md"), null);
+	assert.equal(await facts("../secret.md"), null);
+});
+
 it("says why a search failed", async () => {
 	const me = await owner(t, context);
 	writeFileSync(join(project, "bundle/broken.md"), "---\ntype: [\n---\nzram\n");

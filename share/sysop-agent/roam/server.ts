@@ -1,11 +1,11 @@
-import { allow, constant, defineFacet, deny, invalid } from "@earendil-works/pi-roam/v1";
+import { allow, type Context, constant, defineFacet, deny, invalid } from "@earendil-works/pi-roam/v1";
 import { switchesValue } from "@earendil-works/pi-roam/v1/harness";
 import { callerOfPrincipal, Things } from "@earendil-works/pi-roam/v1/server";
 import { MachineConnections, reachMachine } from "@earendil-works/pi-roam/v1/server/environments";
 import { placeAccess } from "@earendil-works/pi-roam/v1/server/files";
 import { serveToolSwitches } from "@earendil-works/pi-roam/v1/server/harness";
 import { RULES_SWITCHES, RulesKind } from "./contract.ts";
-import { foundOf, NO_PROJECT, SEARCH } from "./kb-search.ts";
+import { factsOf, foundOf, NO_PROJECT, SCAN } from "./kb-search.ts";
 import { Knowledge } from "./knowledge.ts";
 import { messages } from "./messages.ts";
 import { sysopPlugin } from "./plugin.ts";
@@ -30,45 +30,57 @@ export default defineFacet((host) => {
 		({ workspace, machine }, _principal, _admitted, self) => {
 			const things = self.get(Things, {});
 			const keep = self.registry(MachineConnections);
+			const fail = (key: "unreachable" | "noKb" | "searchFailed", why: string) =>
+				invalid("args", `sysop: ${why}`, { message: messages.message(key) });
+			/** Runs kb in `folder` on the machine and reads its answer by `read`; `undefined` in no project. */
+			const scan = async <T>(
+				folder: string,
+				query: readonly string[],
+				read: (output: string) => T,
+				ctx: Context,
+			): Promise<T | undefined> => {
+				let at: Awaited<ReturnType<typeof reachMachine>>;
+				try {
+					at = await reachMachine(things, keep.value, workspace, machine, ctx);
+				} catch (error) {
+					ctx.abortSignal?.throwIfAborted();
+					throw fail("unreachable", `the machine can't be reached: ${String(error)}`);
+				}
+				if (at === undefined) throw fail("unreachable", "no such machine here");
+				let output = "";
+				let errors = "";
+				const ran = await at.env.exec(
+					["/bin/sh", "-c", SCAN, "sysop-search", ...query],
+					{
+						cwd: folder,
+						timeout: SEARCH_SECONDS,
+						onOutput: (text, _context, { stream }) => {
+							if (stream === "stderr") errors = (errors + text).slice(-2000);
+							else if (output.length <= ANSWER_MAX) output += text;
+						},
+					},
+					ctx,
+				);
+				ctx.abortSignal?.throwIfAborted();
+				if (!ran.ok) throw fail("searchFailed", `kb did not run: ${ran.error.message}`);
+				const { exitCode } = ran.value;
+				if (exitCode === NO_PROJECT) return undefined;
+				if (exitCode === NOT_FOUND) throw fail("noKb", "kb is not installed");
+				if (exitCode !== 0 || output.length > ANSWER_MAX)
+					throw fail("searchFailed", `kb ended with status ${exitCode}: ${errors}`);
+				try {
+					return read(output);
+				} catch (error) {
+					throw fail("searchFailed", String(error));
+				}
+			};
 			return {
 				search: async ({ folder, query }, ctx) => {
-					const fail = (key: "unreachable" | "noKb" | "searchFailed", why: string) =>
-						invalid("args", `sysop: ${why}`, { message: messages.message(key) });
-					let at: Awaited<ReturnType<typeof reachMachine>>;
-					try {
-						at = await reachMachine(things, keep.value, workspace, machine, ctx);
-					} catch (error) {
-						ctx.abortSignal?.throwIfAborted();
-						throw fail("unreachable", `the machine can't be reached: ${String(error)}`);
-					}
-					if (at === undefined) throw fail("unreachable", "no such machine here");
-					let output = "";
-					let errors = "";
-					const ran = await at.env.exec(
-						["/bin/sh", "-c", SEARCH, "sysop-search", query],
-						{
-							cwd: folder,
-							timeout: SEARCH_SECONDS,
-							onOutput: (text, _context, { stream }) => {
-								if (stream === "stderr") errors = (errors + text).slice(-2000);
-								else if (output.length <= ANSWER_MAX) output += text;
-							},
-						},
-						ctx,
-					);
-					ctx.abortSignal?.throwIfAborted();
-					if (!ran.ok) throw fail("searchFailed", `kb did not run: ${ran.error.message}`);
-					const { exitCode } = ran.value;
-					if (exitCode === NO_PROJECT) return { kind: "no-project" } as const;
-					if (exitCode === NOT_FOUND) throw fail("noKb", "kb is not installed");
-					if (exitCode !== 0 || output.length > ANSWER_MAX)
-						throw fail("searchFailed", `kb ended with status ${exitCode}: ${errors}`);
-					try {
-						return { kind: "found", ...foundOf(output) } as const;
-					} catch (error) {
-						throw fail("searchFailed", String(error));
-					}
+					const found = await scan(folder, [query], foundOf, ctx);
+					return found === undefined ? { kind: "no-project" } : { kind: "found", ...found };
 				},
+				facts: async ({ folder, path }, ctx) =>
+					(await scan(folder, [], (output) => factsOf(output, path), ctx)) ?? null,
 			};
 		},
 		{

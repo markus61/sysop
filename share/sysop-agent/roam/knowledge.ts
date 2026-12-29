@@ -1,6 +1,6 @@
 // Searching a machine's knowledge bundle, for every facet: the call the Knowledge tab makes. The machine's own `kb`
 // searches; nothing is read or kept here.
-import { arr, lit, method, obj, Server, type Static, str, union, WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { arr, bool, lit, method, nul, obj, oneOf, Server, type Static, str, union, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { sysopPlugin } from "./plugin.ts";
 
@@ -15,6 +15,18 @@ export const Found = union([
 ]);
 export type Found = Static<typeof Found>;
 
+/**
+ * How far to trust a concept, as the machine's kb judges it: its status, its trust tier, whether it is out of date, and
+ * when it last changed as its frontmatter has it (`null`: not said).
+ */
+export const Facts = obj({
+	status: str(),
+	trust: oneOf("human-reviewed", "machine-confirmed", "unverified"),
+	stale: bool(),
+	changed: union([str(), nul()]),
+});
+export type Facts = Static<typeof Facts>;
+
 /** The bundles on machine `machine`, for a person who may use it in `workspace`. */
 export const Knowledge = sysopPlugin.remote("knowledge", {
 	version: 1,
@@ -25,5 +37,7 @@ export const Knowledge = sysopPlugin.remote("knowledge", {
 	methods: {
 		/** Concepts of the project around `folder` whose ID, frontmatter or text contains `query`, in any case. */
 		search: method(obj({ folder: str({ min: 1, max: 4096 }), query: str({ min: 1, max: QUERY_MAX }) }), Found),
+		/** The facts of the page `path` below the bundle around `folder`; `null` for a page that is no concept (an index). */
+		facts: method(obj({ folder: str({ min: 1, max: 4096 }), path: str({ min: 1, max: 4096 }) }), union([Facts, nul()])),
 	},
 });

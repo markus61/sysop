@@ -11,7 +11,8 @@ import { appendedPath, type SessionId, withAbortSignal } from "@earendil-works/p
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { Files } from "@earendil-works/pi-roam/v1/files";
 import { ArrowBackIcon, ErrorLine, NotAvailable, useAction, useHeld, useMessages } from "@earendil-works/pi-roam/v1/web";
-import { createContext, use, useEffect, useEffectEvent, useMemo, useState } from "react";
+import { createContext, type ReactNode, use, useEffect, useEffectEvent, useMemo, useState } from "react";
+import { type Facts, Knowledge } from "./knowledge.ts";
 import type { OpenedPage } from "./knowledge-tab.tsx";
 import { messages } from "./messages.ts";
 import { linkedPage, pageOf } from "./page.ts";
@@ -95,7 +96,12 @@ export function KnowledgePage({
 				) : loaded.kind === "not-text" ? (
 					<Text>{t("notText")}</Text>
 				) : (
-					<PageText onOpen={onOpen} path={page.path} text={loaded.text} />
+					<PageText
+						facts={<PageFacts machine={machine} page={page} session={session} />}
+						onOpen={onOpen}
+						path={page.path}
+						text={loaded.text}
+					/>
 				)}
 			</div>
 		</div>
@@ -105,8 +111,10 @@ export function KnowledgePage({
 function PageText({
 	path,
 	text,
+	facts,
 	onOpen,
 }: {
+	readonly facts: ReactNode;
 	readonly path: string;
 	readonly text: string;
 	readonly onOpen: (path: string) => void;
@@ -115,17 +123,75 @@ function PageText({
 	const links = useMemo(() => ({ from: path, open: onOpen }), [path, onOpen]);
 	return (
 		<Links value={links}>
-			{title === undefined ? null : (
-				<div style={{ marginBottom: 16 }}>
+			<div style={{ marginBottom: 16 }}>
+				{title === undefined ? null : (
 					<Heading level={2} size={4}>
 						{title}
 					</Heading>
-				</div>
-			)}
+				)}
+				{facts}
+			</div>
 			<Markdown components={COMPONENTS} text={body} />
 		</Links>
 	);
 }
+
+/**
+ * How far to trust the page, in one line under its title: its status, who checked it, whether it is out of date, when it
+ * changed. The machine's kb judges it, as for the agents. Nothing for a page that is no concept.
+ */
+function PageFacts({
+	session,
+	machine,
+	page,
+}: {
+	readonly session: SessionId;
+	readonly machine: MachineId;
+	readonly page: OpenedPage;
+}) {
+	const { t } = useMessages(messages);
+	const hold = useHeld(Knowledge, { workspace: session, machine }, NO_MEMBERS);
+	const knowledge = hold.kind === "ready" ? hold.held.plain : undefined;
+	const action = useAction(hold.kind === "ready" ? hold.held : undefined);
+	const [answer, setAnswer] = useState<Facts | null | "failed">();
+	const ask = useEffectEvent((signal: AbortSignal) =>
+		action.overlap((ctx) =>
+			knowledge!.facts({ folder: page.bundle, path: page.path }, withAbortSignal(signal, ctx)),
+		),
+	);
+	const ready = knowledge !== undefined;
+	useEffect(() => {
+		if (!ready) return;
+		const aborted = new AbortController();
+		void ask(aborted.signal).then((result) => {
+			if (!aborted.signal.aborted) setAnswer(result.kind === "done" ? result.value : "failed");
+		});
+		return () => aborted.abort();
+	}, [ready]);
+	if (answer === null) return null;
+	const refused = hold.kind === "failed" || hold.kind === "unavailable";
+	const words =
+		answer === "failed" || refused ? [t("noFacts")] : answer === undefined ? [] : [
+			answer.status in STATUS ? t(STATUS[answer.status as keyof typeof STATUS]) : answer.status,
+			t(TRUST[answer.trust]),
+			...(answer.stale ? [t("stale")] : []),
+			...(answer.changed !== null && !Number.isNaN(Date.parse(answer.changed)) ? [t("changed", answer.changed)] : []),
+		];
+	// Its line is there from the start, so the text below doesn't move.
+	return (
+		<div data-sysop-facts="" style={FACTS}>
+			{words.join(" · ")}
+		</div>
+	);
+}
+
+const FACTS = { color: "var(--semantic-color-text-secondary)", fontSize: "0.875em", minHeight: "1.5em", marginTop: 4 } as const;
+const STATUS = { stable: "stable", draft: "draft", deprecated: "deprecated" } as const;
+const TRUST = {
+	"human-reviewed": "humanReviewed",
+	"machine-confirmed": "machineConfirmed",
+	unverified: "unverified",
+} as const;
 
 function PageHeading({ depth, children }: MarkdownHeadingProps) {
 	return (

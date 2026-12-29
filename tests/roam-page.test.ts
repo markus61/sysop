@@ -19,7 +19,7 @@ it("opens as a tab, searches what is typed, lists names and opens their pages", 
 	const titles = ["No swap or zram configured", "Configure zram swap", "OS network configuration"];
 	const text = "Fixed by [the script](/c1.md), see [the web](https://example.org/x).[^log]\n\n<script>window.bad = 1</script>\n\n[^log]: The run's log.";
 	titles.forEach((title, i) => {
-		writeFileSync(join(project, `bundle/c${i}.md`), `---\ntype: Finding\ntitle: ${title}\n---\n\n# Overview\n\n${text}\n`);
+		writeFileSync(join(project, `bundle/c${i}.md`), `---\ntype: Finding\ntitle: ${title}\nstatus: draft\ngenerated: { by: "pi/x", at: "2026-12-19" }\n---\n\n# Overview\n\n${text}\n`);
 	});
 	const page = await openPage(
 		{
@@ -69,6 +69,8 @@ it("opens as a tab, searches what is typed, lists names and opens their pages", 
 		assert.match(shown, /<script>window\.bad = 1<\/script>/, "raw HTML is text");
 		assert.doesNotMatch(shown, /type: Finding|\[\^log\]/);
 		assert.equal(await browser.evaluate(`document.querySelector("[data-sysop-page] a")?.href`), "https://example.org/x");
+		await browser.wait(`document.querySelector("[data-sysop-facts]").textContent !== ""`);
+		assert.equal(await browser.text("[data-sysop-facts]"), "Draft · Unverified · Changed 19 Dec 2026");
 		if (process.env.SYSOP_SCREENSHOT) {
 			const { data } = (await browser.call("Page.captureScreenshot")) as { data: string };
 			writeFileSync(process.env.SYSOP_SCREENSHOT, Buffer.from(data, "base64"));
