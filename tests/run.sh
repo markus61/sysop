@@ -65,7 +65,18 @@ check "doctor checks the configured Pi executable" grep -Fx "  ok       $tmp/pi 
 PI_BIN="$tmp/missing-pi" "$root/bin/sysop-init" --no-register --no-git "$tmp/requirements" >"$tmp/requirements.log"
 check "sysop-init reports a missing configured Pi executable" grep -F "missing Pi executable: $tmp/missing-pi" "$tmp/requirements.log"
 check "install.md and kb.md are in the bundle" test -f "$project/bundle/documentation/install.md" -a -f "$project/bundle/documentation/kb.md"
-check "CLAUDE.md links to AGENTS.md" test "$(readlink "$project/CLAUDE.md")" = AGENTS.md
+skill=.agents/skills/sysop-root-change/SKILL.md
+check "the root skill is installed unchanged" cmp "$root/share/sysop-agent/project/$skill" "$project/$skill"
+check "AGENTS.md keeps the root safety rules and points at the skill" bash -c '
+    for text in "An agent never invokes" "Do not trigger a reboot" "Needs root: sysop-sudo <script-name>" \
+        "never paste secrets" "Read the \`sysop-root-change\` skill in full" "'"$skill"'"; do
+        grep -qF "$text" "$1/AGENTS.md" || exit 1
+    done' _ "$project"
+check "the root skill has the script, etckeeper and result rules" bash -c '
+    head -n 2 "$1" | grep -qx "name: sysop-root-change" &&
+    for text in PI_SESSION_ID "etckeeper unclean" "# sysop: read-only" "runs: 0" "## etckeeper" "## After the root run"; do
+        grep -qF "$text" "$1" || exit 1
+    done' _ "$project/$skill"
 check "initial commit exists" bash -c "git -C '$project' log --oneline | grep -q ."
 check "hooks path is set" test "$(git -C "$project" config core.hooksPath)" = .githooks
 check "no unreplaced @PLACEHOLDER@ in the project" bash -c "! grep -rI -E '@(SCRIPTS_DIR|SYSOP_BIN|VERSION|DATE|STAMP)@' '$project' --exclude-dir=.git"
@@ -93,7 +104,7 @@ env -u OKF_SCANNER -u OKF_VALIDATOR SYSOP_PATH="$remote" GIT_CONFIG_GLOBAL=/dev/
     "$tmp/remote/bin/sysop-init" >"$tmp/remote.log" 2>&1 || cat "$tmp/remote.log"
 check "a remote project defaults to SYSOP_PATH with its own repository" test "$(git -C "$remote" rev-parse --show-toplevel)" = "$remote" -a "$(tracked "$remote")" = 'bundle scripts '
 check "a remote gets a local git identity and a first commit" bash -c 'git -C "$1" config --local user.email && git -C "$1" rev-parse HEAD' _ "$remote"
-check "a remote has no agent instructions" bash -c '! ls -d "$1"/{AGENTS.md,INIT.md,CLAUDE.md,Makefile,bundle/agents,bundle/documentation/install.md,bundle/documentation/sysop.md} 2>/dev/null | grep . && ! grep -rF "](agents/" "$1/bundle"' _ "$remote"
+check "a remote has no agent instructions" bash -c '! ls -d "$1"/{AGENTS.md,INIT.md,.agents,Makefile,bundle/agents,bundle/documentation/install.md,bundle/documentation/sysop.md} 2>/dev/null | grep . && ! grep -rF "](agents/" "$1/bundle"' _ "$remote"
 check "a remote bundle has no broken links" bash -c 'OKF_BUNDLE="$1/bundle" kb check 2>&1 | grep -F " 0 warnings"' _ "$remote"
 
 # Before 0.3.0 the project tracked its package files too.
@@ -128,12 +139,13 @@ echo "idempotence and update"
 check "second run creates nothing" grep -q ' 0 created, 0 refreshed' "$tmp/again.log"
 check "second run leaves git clean" test -z "$(git -C "$project" status --porcelain)"
 echo "local edit" >> "$project/AGENTS.md"
+echo "local edit" >> "$project/$skill"
 echo "local edit" >> "$project/bundle/index.md"
 sed -i '/(install\.md)/d; s@^\* \[sysop\](sysop\.md).*@* [sysop](sysop.md) - Legacy handoff: sysop --sudo.@' "$project/bundle/documentation/index.md"
 printf '\n%s\n' 'local edit' '* [Local machine](../localhost.md) - Keep this link.' >> "$project/bundle/documentation/index.md"
 sed -i 's@^\* \[sysop\](sysop\.md).*@* [sysop](sysop.md) - Legacy approval: sysop --sudo.@' "$project/bundle/agents/index.md"
 "$root/bin/sysop-init" --update "$project" >"$tmp/update.log" 2>&1
-check "--update restores managed files" bash -c "! grep -q 'local edit' '$project/AGENTS.md'"
+check "--update restores managed files" bash -c "! grep -q 'local edit' '$project/AGENTS.md' '$project/$skill'"
 check "--update keeps seeded bundle files" bash -c "grep -q 'local edit' '$project/bundle/index.md' && grep -q 'local edit' '$project/bundle/documentation/index.md'"
 check "--update refreshes shipped index links and keeps local entries" bash -c '
     grep -Fq "* [Local machine](../localhost.md)" "$1/documentation/index.md" &&

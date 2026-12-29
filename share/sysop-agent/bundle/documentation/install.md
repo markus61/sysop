@@ -185,8 +185,10 @@ the session named in the script. If git has no identity,
 `sysop-init` sets one for this repository, because `sysop-sudo` commits
 too.[^init]
 
-Where `sysop-agent` is installed, it also writes `AGENTS.md`, `INIT.md` and
-`bundle/agents/`; `--no-agent` leaves them out. Then document the machine:
+Where `sysop-agent` is installed, it also writes `AGENTS.md`, `INIT.md`,
+`bundle/agents/` and the `sysop-root-change` skill in `.agents/skills/`, which
+agents load only for root changes; `--no-agent` leaves them out. Pi lists project
+skills only after you trust the project. Then document the machine:
 
 ```bash
 SYSOP_PATH="$HOME/src/localhost" sysop "Follow INIT.md and document this machine"
@@ -266,7 +268,7 @@ from the git index, lists it, and leaves the files on disk. **Changes to them
 are no longer versioned.** Move machine files worth keeping under `scripts/`
 before you commit. The old `Makefile` is no longer needed.[^init]
 
-`--update` refreshes the agent instructions, the hook, `bundle/agents/sysop.md`,
+`--update` refreshes the agent instructions and skill, the hook, `bundle/agents/sysop.md`,
 and the documentation pages `kb.md` and, where `sysop-agent` is installed,
 `install.md` and `sysop.md`.
 It refreshes the shipped links in the agents and documentation indexes without

@@ -85,7 +85,7 @@ kb scan --json                                  # uses the bundled OKF scanner
   `kb check` before each commit.
 - The scripts live in the `scripts/` directory of this repository (outside
   `bundle/`). `sysop-init` created it with a `README.md`. If it is missing, create it, add a
-  short `README.md` from the rules in `AGENTS.md`, "Root privileges", and record
+  short `README.md` from the rules in the `sysop-root-change` skill, and record
   the absolute path in the user file.
 
 ## Step 1: Triage existing documentation
@@ -233,8 +233,8 @@ with the answer. Later agents use that section to decide what a task means.
 
 If the gaps list is not empty, `etckeeper` is missing or uninitialized, or
 `SYSOP_PATH` and `OKF_BUNDLE` are not set system-wide (step 0 shows them), put
-the root work in scripts in `scripts/` as `AGENTS.md` ("Root
-privileges") and `bundle/agents/sysop.md` describe:
+the root work in scripts in `scripts/` as the `sysop-root-change` skill and
+`bundle/agents/sysop.md` describe. Read the skill first:
 
 - A **read-only scan script** (`# sysop: read-only` in its first 15 lines, no
   undo) for facts that need root: `dmidecode -t system,memory,bios` (omit

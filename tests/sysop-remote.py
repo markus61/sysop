@@ -71,6 +71,8 @@ with tempfile.TemporaryDirectory() as tmp:
     rules = (workspace / "AGENTS.md").read_text()
     assert f"ssh -t alpha sysop-sudo --sysop-path {project} <script-name>" in rules
     assert "## Root privileges" in rules and "# INSTRUCTIONS" in rules
+    skill = ".agents/skills/sysop-root-change/SKILL.md"
+    assert (workspace / skill).read_bytes() == (ROOT / "share/sysop-agent/project" / skill).read_bytes()
     assert "@HOST@" not in rules and "configs on localhost" not in rules
     assert (workspace / ".pi/extensions/sysop-remote.ts").read_bytes() == \
         (ROOT / "share/sysop-agent/pi/sysop-remote.ts").read_bytes()
@@ -91,7 +93,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert (alpha / "version").read_text().strip() == VERSION
     tracked = sp.check_output(["git", "-C", str(project), "ls-files"], text=True).split()
     assert {name.split("/")[0] for name in tracked} == {"bundle", "scripts"}, tracked
-    assert not (project / "AGENTS.md").exists() and not (project / "bundle/agents").exists()
+    assert not (project / "AGENTS.md").exists() and not (project / ".agents").exists() and not (project / "bundle/agents").exists()
     directory = calls[0].split()[-1].rsplit("/", 1)[0]
     assert not Path(directory).exists(), "the uploaded package is removed"
     assert "PROBLEM" not in run("check")

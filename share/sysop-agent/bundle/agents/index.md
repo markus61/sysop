@@ -8,4 +8,4 @@ normal and silently skipped.
 The `sysop` wrapper sets `AI_AGENT=sysop` when starting Pi. Direct Pi sessions
 can use the same rules by setting that variable. `sysop-sudo` does not start Pi.
 
-* [sysop](sysop.md) - Rules for agents started by the sysop wrapper (non-interactive Pi runs) covering the sysop commands and asking follow-up questions in plain text. Root handling lives in AGENTS.md. Printed by kb context when AI_AGENT=sysop.
+* [sysop](sysop.md) - Rules for agents started by the sysop wrapper (non-interactive Pi runs) covering the sysop commands and asking follow-up questions in plain text. Root handling lives in AGENTS.md and the sysop-root-change skill. Printed by kb context when AI_AGENT=sysop.

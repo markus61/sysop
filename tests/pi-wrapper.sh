@@ -63,18 +63,21 @@ exit "${TEST_EXIT:-0}"
 STUB
 chmod +x "$PI_BIN"
 run() { "$root/bin/sysop" "$@"; }
+skill="$root/share/sysop-agent/project/.agents/skills/sysop-root-change/SKILL.md"
 check_policy() {
   # The runtime policy must contain the whole packaged section, including
-  # the result workflow, but not neighboring sections or stale project text.
+  # the pointer to the packaged skill, but not neighboring sections or stale project text.
   local packaged supplied
   packaged="$(awk '/^## Root privileges$/ { show=1; next } show && /^## / { exit } show' "$root/share/sysop-agent/project/AGENTS.md")"
-  supplied="$(awk 'show { print } /^previous session turns\./ { show=1 }' "$SYSOP_STATE_DIR/policy")"
+  supplied="$(awk 'show { print } /^Path of the sysop-root-change skill/ { show=1 }' "$SYSOP_STATE_DIR/policy")"
   test -n "$packaged"
   test "$supplied" = "$packaged"
   grep -Fq 'Needs root: sysop-sudo <script-name>' "$SYSOP_STATE_DIR/policy"
   if grep -Fq 'sysop --sudo' "$SYSOP_STATE_DIR/policy"; then return 1; fi
   grep -q 'Never use ask_user' "$SYSOP_STATE_DIR/policy"
-  grep -q 'PI_SESSION_ID' "$SYSOP_STATE_DIR/policy"
+  grep -Fq "project copy: $skill" "$SYSOP_STATE_DIR/policy"
+  # The long workflow is loaded on demand.
+  if grep -q 'PI_SESSION_ID' "$SYSOP_STATE_DIR/policy"; then return 1; fi
   grep -qF "$SYSOP_PATH" "$SYSOP_STATE_DIR/policy"
   grep -qF "$SYSOP_PATH/scripts" "$SYSOP_STATE_DIR/policy"
   grep -Fxq "Bundle directory: $OKF_BUNDLE" "$SYSOP_STATE_DIR/policy"
@@ -99,6 +102,13 @@ grep -qx demo "$SYSOP_STATE_DIR/sessions/pi-test-1"
 grep -qx json "$SYSOP_STATE_DIR/argv"
 test "$(stat -c %a "$SYSOP_STATE_DIR/last-session")" = 600
 cp "$root/share/sysop-agent/project/AGENTS.md" "$SYSOP_PATH/AGENTS.md"
+# A current AGENTS.md with an outdated skill still warns.
+mkdir -p "$SYSOP_PATH/.agents/skills/sysop-root-change"
+echo stale > "$SYSOP_PATH/.agents/skills/sysop-root-change/SKILL.md"
+run --new 'stale skill' > "$tmp/out" 2> "$tmp/err"
+grep -Fq 'sysop-init --update' "$tmp/err"
+check_policy
+cp "$skill" "$SYSOP_PATH/.agents/skills/sysop-root-change/SKILL.md"
 printf '\nLocal repository rules.\n' >> "$SYSOP_PATH/AGENTS.md"
 run --answer 'second choice' > "$tmp/out" 2> "$tmp/err"
 test ! -s "$tmp/err"
@@ -106,6 +116,9 @@ check_policy
 mkdir -p "$tmp/bad-payload/project"
 printf '# Incomplete instructions\n' > "$tmp/bad-payload/project/AGENTS.md"
 if SYSOP_SHARE="$tmp/bad-payload" run 'missing packaged policy' > "$tmp/blocked" 2> "$tmp/error"; then exit 1; fi
+grep -Fq 'packaged root instructions missing' "$tmp/error"
+cp "$root/share/sysop-agent/project/AGENTS.md" "$tmp/bad-payload/project/AGENTS.md"
+if SYSOP_SHARE="$tmp/bad-payload" run 'missing packaged skill' > "$tmp/blocked" 2> "$tmp/error"; then exit 1; fi
 grep -Fq 'packaged root instructions missing' "$tmp/error"
 test ! -s "$tmp/blocked"
 grep -qx -- --session "$SYSOP_STATE_DIR/argv"

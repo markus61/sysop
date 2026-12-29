@@ -30,6 +30,7 @@ SSH = ["ssh", "-x", "-a", "-o", "ClearAllForwardings=yes", "-o", "StrictHostKeyC
 HERE = Path(__file__).resolve().parent
 SHARE = HERE.parent / "share/sysop-agent"
 EXTENSION = "sysop-remote.ts"
+SKILL = ".agents/skills/sysop-root-change/SKILL.md"
 MIN_VERSION = (0, 4, 0)
 
 
@@ -133,6 +134,7 @@ def instructions(config):
 def package_files(workspace, config):
     write(workspace / "AGENTS.md", instructions(config))
     write(workspace / "INIT.md", (SHARE / "project/INIT.md").read_text())
+    write(workspace / SKILL, (SHARE / "project" / SKILL).read_text())
     write(workspace / ".pi/extensions" / EXTENSION, (SHARE / "pi" / EXTENSION).read_text())
 
 
@@ -164,7 +166,7 @@ def add(args):
     if current is None and workspace.exists():
         # Keep what somebody wrote. A second extension would fight over the tools.
         backup = workspace / ".pi" / ("backup-" + dt.datetime.now().strftime("%Y%m%dT%H%M%S"))
-        kept = [workspace / name for name in ("AGENTS.md", "INIT.md", "remote.json")]
+        kept = [workspace / name for name in ("AGENTS.md", "INIT.md", "remote.json", SKILL)]
         kept += [entry for entry in (workspace / ".pi").glob("*") if entry.is_file()]
         kept += [entry for entry in (workspace / ".pi/extensions").glob("*")]
         for entry in kept:

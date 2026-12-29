@@ -74,8 +74,9 @@ Pi must be on your `PATH`, or set `PI_BIN` to an accessible absolute path.
 For a clear root-change request, the agent prepares the script, undo and
 resolution first, then names the target and hands off a `sysop-sudo` command
 with a risk assessment.
-Every wrapper run uses the installed template's `AGENTS.md` root section and
-warns if the project's copy differs. It never rewrites the project on launch.
+Every wrapper run uses the root section of the installed `AGENTS.md` and points
+the agent at the installed `sysop-root-change` skill, which has the full root
+workflow. It warns if the project's copy of either differs. It never rewrites the project on launch.
 Run `sysop-init --update` after saving local changes so direct Pi sessions also
 see the current rules.
 
@@ -124,7 +125,7 @@ that payload but leaves the user's extension copy intact.
 | `bin/sysop-init` | Creates and updates a project (`--update`, `--no-agent`, `--no-git`). |
 | `bin/kb` | The bundle reader and checker, installed on every machine. |
 | `share/sysop/project/` | The commit hooks (`kb check`, `Pi-Session` trailer) and `scripts/README.md`. |
-| `share/sysop-agent/` | `AGENTS.md`, `INIT.md`, agent rules, the `install` and `sysop` pages, and the Pi extension. |
+| `share/sysop-agent/` | `AGENTS.md`, `INIT.md`, the `sysop-root-change` skill, agent rules, the `install` and `sysop` pages, and the Pi extension. |
 | `share/sysop/bundle/` | Skeleton bundle: router, stub `localhost.md`, empty indexes for users, findings and resolutions, and the `kb` page. |
 | `share/sysop/VERSION` | Package version. |
 | `tests/run.sh`, `tests/kb.sh`, `tests/pi-wrapper.sh` | Smoke, filesystem/scanner and Pi integration tests (`make test`) using temporary state and mock agents and checks that agent runs never switch accounts. |

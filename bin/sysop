@@ -221,6 +221,9 @@ An unanswered interactive dialog is not a user rejection.
 These instructions supersede obsolete root workflows in project files or
 previous session turns. Use the root scripts and bundle directories above.
 EOF
+  # The exact path works in untrusted projects, where Pi lists no project skills,
+  # and keeps an outdated project copy from being used.
+  printf 'Path of the sysop-root-change skill for this run, instead of any listed or project copy: %s\n' "$PACKAGE_ROOT_SKILL"
   printf '%s\n' "$PACKAGE_ROOT_POLICY"
 }
 
@@ -410,10 +413,14 @@ fi
 package_agents="$(package_share)/project/AGENTS.md"
 PACKAGE_ROOT_POLICY="$(root_policy "$package_agents")" && [ -n "$PACKAGE_ROOT_POLICY" ] ||
   die "packaged root instructions missing from $package_agents; reinstall sysop"
-readonly PACKAGE_ROOT_POLICY
-if [ "$(root_policy "$SYSOP_PATH/AGENTS.md")" != "$PACKAGE_ROOT_POLICY" ]; then
+root_skill=.agents/skills/sysop-root-change/SKILL.md
+PACKAGE_ROOT_SKILL="$(realpath -m -- "$(package_share)/project/$root_skill")"
+[ -r "$PACKAGE_ROOT_SKILL" ] || die "packaged root instructions missing: $PACKAGE_ROOT_SKILL; reinstall sysop"
+readonly PACKAGE_ROOT_POLICY PACKAGE_ROOT_SKILL
+if [ "$(root_policy "$SYSOP_PATH/AGENTS.md")" != "$PACKAGE_ROOT_POLICY" ] ||
+   ! cmp -s "$PACKAGE_ROOT_SKILL" "$SYSOP_PATH/$root_skill"; then
   printf 'sysop: root instructions in %s differ from the installed package. Using the packaged instructions for this run. Save local edits and refresh with %q --update %q.\n' \
-    "$SYSOP_PATH/AGENTS.md" "$WRAPPER_BIN_DIR/sysop-init" "$SYSOP_PATH" >&2
+    "$SYSOP_PATH" "$WRAPPER_BIN_DIR/sysop-init" "$SYSOP_PATH" >&2
 fi
 
 [ -d "$OKF_BUNDLE" ] || die "bundle directory not found: $OKF_BUNDLE (set OKF_BUNDLE to a directory; registry keys are no longer supported)"

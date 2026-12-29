@@ -1,7 +1,7 @@
 ---
 type: Agent
 title: Agent sysop
-description: Rules for agents started by the sysop wrapper (non-interactive Pi runs) covering the sysop commands and asking follow-up questions in plain text. Root handling lives in AGENTS.md. Printed by kb context when AI_AGENT=sysop.
+description: Rules for agents started by the sysop wrapper (non-interactive Pi runs) covering the sysop commands and asking follow-up questions in plain text. Root handling lives in AGENTS.md and the sysop-root-change skill. Printed by kb context when AI_AGENT=sysop.
 tags: [agent, sysop, pi]
 status: stable
 generated: { by: "pi/gpt-6.2-sol", at: "2026-12-15T17:26:17Z" }
@@ -20,7 +20,8 @@ You were started by `sysop`, which sets `AI_AGENT=sysop` and runs Pi locally
 as the calling user. `AI_AGENT` is an agent label, not a Unix account switch.
 Pi's bash tool exposes `PI_SESSION_ID`; embed its literal value in root
 scripts.[^wrapper] The user runs `sysop-sudo` in a terminal on the target, and
-confirms there.[^runner] Follow `AGENTS.md` and see [sysop](../documentation/sysop.md)
+confirms there.[^runner] Follow `AGENTS.md` and the
+`sysop-root-change` skill, and see [sysop](../documentation/sysop.md)
 for the command reference.
 
 [^wrapper]: The sysop wrapper's caller-owned Pi invocation and handoff policy.
