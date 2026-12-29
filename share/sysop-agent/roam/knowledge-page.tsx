@@ -1,5 +1,5 @@
 // A page of the bundle in the Knowledge tab, read through Pi Roam's own file access (`Files`), so by its rules on who
-// reaches what. Drawn by its Markdown, which shows raw HTML as text. Links to other pages of the bundle open in the tab.
+// reaches what. It may also be a Markdown file elsewhere in the project, such as scripts/README.md. Drawn by its Markdown, which shows raw HTML as text. Links to other pages of the bundle open in the tab.
 import {
 	Markdown,
 	type MarkdownHeadingProps,
@@ -7,15 +7,15 @@ import {
 	markdownComponents,
 } from "@earendil-works/elanor-markdown/react";
 import { Button, Heading, Text } from "@earendil-works/elanor-react";
-import { appendedPath, type SessionId, withAbortSignal } from "@earendil-works/pi-roam/v1";
-import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
+import { appendedPath, lastName, parentPath, pathBelow, type SessionId, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import { Files } from "@earendil-works/pi-roam/v1/files";
 import { ArrowBackIcon, ErrorLine, NotAvailable, useAction, useHeld, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { createContext, type ReactNode, use, useEffect, useEffectEvent, useMemo, useState } from "react";
 import { type Facts, Knowledge } from "./knowledge.ts";
-import type { OpenedPage } from "./knowledge-tab.tsx";
+import type { PageSpot } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import { linkedPage, pageOf } from "./page.ts";
+import type { ProjectAt } from "./use-project.ts";
 
 const NO_MEMBERS = [] as const;
 const PAGE = { display: "flex", flexDirection: "column", flex: 1, minHeight: 0, gap: 12 } as const;
@@ -39,31 +39,46 @@ type Loaded =
 	| { readonly kind: "not-text" }
 	| { readonly kind: "failed"; readonly error: string };
 
+/**
+ * Where a page's links are read from: the bundle it is in, else its own folder; and its path below that. `concepts`:
+ * whether kb knows the pages there.
+ */
+type Place = { readonly base: string; readonly path: string; readonly concepts: boolean };
+
+function placeOf(file: string, project: ProjectAt): Place {
+	const bundle = project.kind === "found" ? appendedPath(project.root, "bundle") : undefined;
+	const names = bundle === undefined ? undefined : pathBelow(bundle, file);
+	if (bundle !== undefined && names !== undefined) return { base: bundle, path: names.join("/"), concepts: true };
+	return { base: parentPath(file) ?? file, path: lastName(file), concepts: false };
+}
+
 export function KnowledgePage({
 	session,
-	machine,
 	page,
+	project,
 	onOpen,
 	onBack,
 }: {
 	readonly session: SessionId;
-	readonly machine: MachineId;
-	readonly page: OpenedPage;
+	readonly page: PageSpot;
+	readonly project: ProjectAt;
+	/** Opens another file by its full path. */
 	readonly onOpen: (path: string) => void;
 	readonly onBack: () => void;
 }) {
 	const { t } = useMessages(messages);
+	const { machine, path } = page;
 	const hold = useHeld(Files, { workspace: session, machine }, NO_MEMBERS);
 	const files = hold.kind === "ready" ? hold.held.plain : undefined;
 	const action = useAction(hold.kind === "ready" ? hold.held : undefined);
 	const [loaded, setLoaded] = useState<Loaded>();
-	const path = appendedPath(page.bundle, page.path);
+	const place = placeOf(path, project);
 	const read = useEffectEvent((file: string, signal: AbortSignal) =>
 		action.overlap((ctx) => files!.read({ path: file }, withAbortSignal(signal, ctx))),
 	);
 	const ready = files !== undefined;
 	useEffect(() => {
-		if (!ready || path === undefined) return;
+		if (!ready) return;
 		const aborted = new AbortController();
 		void read(path, aborted.signal).then((result) => {
 			if (aborted.signal.aborted) return;
@@ -78,7 +93,7 @@ export function KnowledgePage({
 		return () => aborted.abort();
 	}, [ready, path]);
 	return (
-		<div data-sysop-page={page.path} style={PAGE}>
+		<div data-sysop-page={place.path} style={PAGE}>
 			<div>
 				<Button density="compact" hierarchy="tertiary" iconStart={<ArrowBackIcon />} onClick={onBack}>
 					{t("back")}
@@ -89,7 +104,7 @@ export function KnowledgePage({
 					<ErrorLine text={hold.error} />
 				) : hold.kind === "unavailable" ? (
 					hold.why === undefined ? <NotAvailable /> : <Text>{hold.why}</Text>
-				) : loaded === undefined ? (
+				) : loaded === undefined || project.kind === "loading" ? (
 					<Text>{t("loading")}</Text>
 				) : loaded.kind === "failed" ? (
 					<ErrorLine text={loaded.error} />
@@ -97,9 +112,12 @@ export function KnowledgePage({
 					<Text>{t("notText")}</Text>
 				) : (
 					<PageText
-						facts={<PageFacts machine={machine} page={page} session={session} />}
-						onOpen={onOpen}
-						path={page.path}
+						facts={place.concepts ? <PageFacts machine={machine} place={place} session={session} /> : null}
+						onOpen={(linked) => {
+							const full = appendedPath(place.base, linked);
+							if (full !== undefined) onOpen(full);
+						}}
+						path={place.path}
 						text={loaded.text}
 					/>
 				)}
@@ -143,11 +161,11 @@ function PageText({
 function PageFacts({
 	session,
 	machine,
-	page,
+	place,
 }: {
 	readonly session: SessionId;
-	readonly machine: MachineId;
-	readonly page: OpenedPage;
+	readonly machine: PageSpot["machine"];
+	readonly place: Place;
 }) {
 	const { t } = useMessages(messages);
 	const hold = useHeld(Knowledge, { workspace: session, machine }, NO_MEMBERS);
@@ -156,7 +174,7 @@ function PageFacts({
 	const [answer, setAnswer] = useState<Facts | null | "failed">();
 	const ask = useEffectEvent((signal: AbortSignal) =>
 		action.overlap((ctx) =>
-			knowledge!.facts({ folder: page.bundle, path: page.path }, withAbortSignal(signal, ctx)),
+			knowledge!.facts({ folder: place.base, path: place.path }, withAbortSignal(signal, ctx)),
 		),
 	);
 	const ready = knowledge !== undefined;

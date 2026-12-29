@@ -1,3 +1,14 @@
+sysop (0.7.2) unstable; urgency=medium
+
+  * Filter the search in the Knowledge tab by type, several at once. With no
+    type picked, all count. Types without a text list all of their pages.
+  * Open the Markdown files of the session's sysop project in the Knowledge
+    tab when they are clicked in the chat, a step or the Files pane. Other
+    files open in Pi Roam's viewer as before.
+  * Give each page an address, so the browser's Back button works.
+
+ -- sysop maintainers <root@localhost>  Wed, 30 Dec 2026 00:46:56 +0100
+
 sysop (0.7.1) unstable; urgency=medium
 
   * Show how far to trust a page in the Knowledge tab: its status, whether a

@@ -5,7 +5,7 @@ import { MachineConnections, reachMachine } from "@earendil-works/pi-roam/v1/ser
 import { placeAccess } from "@earendil-works/pi-roam/v1/server/files";
 import { serveToolSwitches } from "@earendil-works/pi-roam/v1/server/harness";
 import { RULES_SWITCHES, RulesKind } from "./contract.ts";
-import { factsOf, foundOf, NO_PROJECT, SCAN } from "./kb-search.ts";
+import { factsOf, foundOf, NO_PROJECT, PROJECT, SCAN, typesOf } from "./kb-search.ts";
 import { Knowledge } from "./knowledge.ts";
 import { messages } from "./messages.ts";
 import { sysopPlugin } from "./plugin.ts";
@@ -32,8 +32,9 @@ export default defineFacet((host) => {
 			const keep = self.registry(MachineConnections);
 			const fail = (key: "unreachable" | "noKb" | "searchFailed", why: string) =>
 				invalid("args", `sysop: ${why}`, { message: messages.message(key) });
-			/** Runs kb in `folder` on the machine and reads its answer by `read`; `undefined` in no project. */
-			const scan = async <T>(
+			/** Runs `script` in `folder` on the machine and reads its answer by `read`; `undefined` in no project. */
+			const run = async <T>(
+				script: string,
 				folder: string,
 				query: readonly string[],
 				read: (output: string) => T,
@@ -50,7 +51,7 @@ export default defineFacet((host) => {
 				let output = "";
 				let errors = "";
 				const ran = await at.env.exec(
-					["/bin/sh", "-c", SCAN, "sysop-search", ...query],
+					["/bin/sh", "-c", script, "sysop-search", ...query],
 					{
 						cwd: folder,
 						timeout: SEARCH_SECONDS,
@@ -75,12 +76,15 @@ export default defineFacet((host) => {
 				}
 			};
 			return {
-				search: async ({ folder, query }, ctx) => {
-					const found = await scan(folder, [query], foundOf, ctx);
+				search: async ({ folder, query, types }, ctx) => {
+					const found = await run(SCAN, folder, query === "" ? [] : [query], (output) => foundOf(output, types), ctx);
 					return found === undefined ? { kind: "no-project" } : { kind: "found", ...found };
 				},
+				project: async ({ folder }, ctx) =>
+					(await run(PROJECT, folder, [], (output) => output.replace(/\n$/, ""), ctx)) ?? null,
+				types: async ({ folder }, ctx) => (await run(SCAN, folder, [], typesOf, ctx)) ?? [],
 				facts: async ({ folder, path }, ctx) =>
-					(await scan(folder, [], (output) => factsOf(output, path), ctx)) ?? null,
+					(await run(SCAN, folder, [], (output) => factsOf(output, path), ctx)) ?? null,
 			};
 		},
 		{

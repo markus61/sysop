@@ -58,11 +58,11 @@ function concept(name: string, title: string, text: string) {
 	writeFileSync(join(project, `bundle/${name}.md`), `---\n${frontmatter}\n---\n\n${text}\n`);
 }
 /** The names `who` finds for `query` in `folder`. */
-const search = (who: PagePerson, query: string, folder = join(project, "scripts")) =>
+const search = (who: PagePerson, query: string, folder = join(project, "scripts"), types: string[] = []) =>
 	t.host.root(
 		async (ctx) => {
 			const knowledge = await ctx.get(Knowledge, { workspace: h.workspace, machine: machine as MachineId });
-			const found = await knowledge.search({ folder, query }, ctx);
+			const found = await knowledge.search({ folder, query, types }, ctx);
 			return found.kind === "found" ? found.concepts.map(({ title }) => title) : found.kind;
 		},
 		context,
@@ -165,6 +165,30 @@ it("searches the bundle with the machine's kb, for people who may use the machin
 	await assert.rejects(search(watcher, "zram"), /needs Use on the machine/);
 	const stranger = await person(t, { name: "Sam" }, context);
 	await assert.rejects(search(stranger, "zram"));
+});
+
+it("keeps a search to the types picked, all of them when none is", async () => {
+	const page = (name: string, type: string) =>
+		writeFileSync(join(project, `bundle/${name}.md`), `---\ntype: ${type}\ntitle: ${name}\n---\n\npicky\n`);
+	page("one", "Runbook");
+	page("two", "Inventory");
+	page("three", "Finding");
+	const me = await owner(t, context);
+	const picky = async (types: string[], query = "picky") => (await search(me, query, project, types) as string[]).sort();
+	assert.deepEqual(await picky([]), ["one", "three", "two"]);
+	assert.deepEqual(await picky(["Runbook", "Inventory"]), ["one", "two"]);
+	assert.deepEqual(await picky(["Runbook"], ""), ["one"], "types alone list all of theirs");
+	assert.deepEqual(await picky(["Runbook"], "zram"), []);
+	assert.deepEqual(await picky(["--json"]), []);
+	const types = await t.host.root(
+		async (ctx) => {
+			const knowledge = await ctx.get(Knowledge, { workspace: h.workspace, machine: machine as MachineId });
+			return [await knowledge.types({ folder: project }, ctx), await knowledge.types({ folder: home }, ctx)];
+		},
+		context,
+		{ principal: me },
+	);
+	assert.deepEqual(types, [["Finding", "Inventory", "Runbook"], []]);
 });
 
 it("tells how far to trust a page, as kb judges it", async () => {

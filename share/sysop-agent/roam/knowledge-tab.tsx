@@ -1,25 +1,31 @@
 // The Knowledge tab: a search box over the bundle of the machine and folder the conversation works in. The machine's
-// `kb` searches; the tab lists the names of what it found, and a name opens its page in the tab (`knowledge-page.tsx`).
-// Back goes through the pages to the names; typing goes to the names at once.
-import { Text } from "@earendil-works/elanor-react";
-import { type SessionId, withAbortSignal } from "@earendil-works/pi-roam/v1";
+// `kb` searches; the tab lists the names of what it found, of the types picked (none: of any), and a name opens its page in the tab (`knowledge-page.tsx`).
+// The page shown is the tab's piece of the address, so the browser's Back works, and other parts of the session open pages
+// here (`open-pages.tsx`). The tab's own Back goes through the pages opened in it, then to the names.
+import { Dropdown, Text } from "@earendil-works/elanor-react";
+import { appendedPath, type SessionId, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import type { Location } from "@earendil-works/pi-roam/v1/harness";
 import {
 	ActionRow,
 	ErrorLine,
 	NotAvailable,
+	type PlainAccess,
 	RowList,
 	SearchField,
 	useAction,
 	useHeld,
 	useMessages,
+	usePopup,
+	type ViewRoute,
 } from "@earendil-works/pi-roam/v1/web";
 import { useConversationLocation } from "@earendil-works/pi-roam/v1/web/sessions";
 import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useEffectEvent, useState } from "react";
 import { type Found, Knowledge, QUERY_MAX } from "./knowledge.ts";
+import type { PageSpot } from "./contract.web.ts";
 import { KnowledgePage } from "./knowledge-page.tsx";
 import { messages } from "./messages.ts";
+import { type ProjectAt, useProject } from "./use-project.ts";
 
 /** How long typing pauses before a search runs on the machine. */
 const PAUSE_MS = 300;
@@ -27,7 +33,7 @@ const NO_MEMBERS = [] as const;
 const TAB = { display: "flex", flexDirection: "column", height: "100%", boxSizing: "border-box", padding: 16, gap: 12 } as const;
 const SCROLLED = { flex: 1, minHeight: 0, overflow: "auto" } as const;
 
-export function KnowledgeTab({ session, conversation }: SidePartProps<undefined>) {
+export function KnowledgeTab({ session, conversation, route }: SidePartProps<PageSpot | undefined>) {
 	const { t } = useMessages(messages);
 	const where = useConversationLocation(session, conversation);
 	switch (where.kind) {
@@ -41,81 +47,123 @@ export function KnowledgeTab({ session, conversation }: SidePartProps<undefined>
 			const at = where.chosen;
 			if (at === null) return <Text>{t("nowhere")}</Text>;
 			// Keyed by the place: no name found on one machine shows for another.
-			return <Search at={at} key={`${session}\n${at.machine}\n${at.folder}`} session={session} />;
+			return <Search at={at} key={`${session}\n${at.machine}\n${at.folder}`} route={route} session={session} />;
 		}
 	}
 }
 
-type Answer = { readonly query: string } & (
+type Answer = { readonly asked: string } & (
 	| { readonly kind: "answered"; readonly found: Found }
 	| { readonly kind: "failed"; readonly error: string }
 );
 
-function Search({ session, at }: { readonly session: SessionId; readonly at: Location }) {
+/** The pages opened in the tab before the one shown, for its Back; for that one (`at`) alone. */
+type Trail = { readonly at: PageSpot; readonly before: readonly PageSpot[] };
+
+function Search({
+	session,
+	at,
+	route,
+}: {
+	readonly session: SessionId;
+	readonly at: Location;
+	readonly route: ViewRoute<PageSpot | undefined>;
+}) {
 	const { t } = useMessages(messages);
 	const hold = useHeld(Knowledge, { workspace: session, machine: at.machine }, NO_MEMBERS);
 	const knowledge = hold.kind === "ready" ? hold.held.plain : undefined;
 	const action = useAction(hold.kind === "ready" ? hold.held : undefined);
 	const [typed, setTyped] = useState("");
 	const query = typed.trim();
+	const [types, setTypes] = useState<readonly string[]>([]);
+	// What is asked, as one value: an answer counts for it alone. Types alone list all their concepts.
+	const asked = query === "" && types.length === 0 ? undefined : JSON.stringify([query, types]);
 	const [answer, setAnswer] = useState<Answer>();
-	// The pages opened from the names, the one shown last.
-	const [pages, setPages] = useState<readonly OpenedPage[]>([]);
-	const search = useEffectEvent((text: string, signal: AbortSignal) =>
-		action.overlap((ctx) => knowledge!.search({ folder: at.folder, query: text }, withAbortSignal(signal, ctx))),
+	const project = useProject(session, at);
+	const page = route.value;
+	const [trail, setTrail] = useState<Trail>();
+	// Another page than the trail's came by the address (a chip, the browser's Back): nothing before it here.
+	const before = page !== undefined && trail !== undefined && samePage(trail.at, page) ? trail.before : [];
+	const show = (path: string) => {
+		const next = { machine: page?.machine ?? at.machine, path };
+		setTrail({ at: next, before: page === undefined ? [] : [...before, page] });
+		route.go(next);
+	};
+	const back = () => {
+		const last = before.at(-1);
+		if (last !== undefined) setTrail({ at: last, before: before.slice(0, -1) });
+		route.go(last);
+	};
+	const toNames = () => {
+		if (page !== undefined) route.replace(undefined);
+	};
+	const search = useEffectEvent((signal: AbortSignal) =>
+		action.overlap((ctx) =>
+			knowledge!.search({ folder: at.folder, query, types: [...types] }, withAbortSignal(signal, ctx)),
+		),
 	);
 	const ready = knowledge !== undefined;
 	useEffect(() => {
-		if (!ready || query === "") return;
+		if (!ready || asked === undefined) return;
 		const aborted = new AbortController();
 		const timer = setTimeout(async () => {
-			const result = await search(query, aborted.signal);
-			// Another text was typed meanwhile: its own answer counts.
+			const result = await search(aborted.signal);
+			// Something else was asked meanwhile: its own answer counts.
 			if (aborted.signal.aborted) return;
 			setAnswer(
 				result.kind === "done"
-					? { query, kind: "answered", found: result.value }
-					: { query, kind: "failed", error: result.error },
+					? { asked, kind: "answered", found: result.value }
+					: { asked, kind: "failed", error: result.error },
 			);
 		}, PAUSE_MS);
 		return () => {
 			clearTimeout(timer);
 			aborted.abort();
 		};
-	}, [ready, query]);
+	}, [ready, asked]);
 	if (hold.kind === "failed") return <ErrorLine text={hold.error} />;
 	if (hold.kind === "unavailable") return hold.why === undefined ? <NotAvailable /> : <Text>{hold.why}</Text>;
-	const shown = answer?.query === query ? answer : undefined;
-	const page = pages.at(-1);
+	const shown = answer?.asked === asked ? answer : undefined;
 	return (
 		<div data-sysop-knowledge="" style={TAB}>
 			<SearchField
 				data={{ "data-sysop-search": "" }}
 				onChange={(text) => {
 					setTyped(text.slice(0, QUERY_MAX));
-					setPages([]);
+					toNames();
 				}}
 				placeholder={t("search")}
 				value={typed}
 			/>
+			{knowledge === undefined ? null : (
+				<Types
+					folder={at.folder}
+					knowledge={knowledge}
+					onPick={(picked) => {
+						setTypes(picked);
+						toNames();
+					}}
+					picked={types}
+				/>
+			)}
 			{page === undefined ? (
 				<div style={SCROLLED}>
-					{query === "" ? null : shown === undefined ? (
+					{asked === undefined ? null : shown === undefined ? (
 						<Text>{t("searching")}</Text>
 					) : shown.kind === "failed" ? (
 						<ErrorLine text={shown.error} />
 					) : (
-						<Results found={shown.found} onOpen={(opened) => setPages([opened])} />
+						<Results found={shown.found} onOpen={show} />
 					)}
 				</div>
 			) : (
 				<KnowledgePage
 					// A new page starts at its top.
-					key={`${pages.length}\n${page.path}`}
-					machine={at.machine}
-					onBack={() => setPages((before) => before.slice(0, -1))}
-					onOpen={(path) => setPages((before) => [...before, { bundle: page.bundle, path }])}
+					key={`${page.machine}\n${page.path}`}
+					onBack={back}
+					onOpen={show}
 					page={page}
+					project={page.machine === at.machine ? project : NO_PROJECT}
 					session={session}
 				/>
 			)}
@@ -123,10 +171,74 @@ function Search({ session, at }: { readonly session: SessionId; readonly at: Loc
 	);
 }
 
-/** A page opened: its bundle's folder, and its path below it. */
-export type OpenedPage = { readonly bundle: string; readonly path: string };
+/** The bundle's types to pick from, several at once; none picked: all count. Nothing while the bundle has none. */
+function Types({
+	knowledge,
+	folder,
+	picked,
+	onPick,
+}: {
+	readonly knowledge: Pick<PlainAccess<typeof Knowledge>, "types">;
+	readonly folder: string;
+	readonly picked: readonly string[];
+	readonly onPick: (types: readonly string[]) => void;
+}) {
+	const { t } = useMessages(messages);
+	const popup = usePopup();
+	const action = useAction();
+	const [types, setTypes] = useState<readonly string[]>([]);
+	const load = useEffectEvent((signal: AbortSignal) =>
+		action.overlap((ctx) => knowledge.types({ folder }, withAbortSignal(signal, ctx))),
+	);
+	useEffect(() => {
+		const aborted = new AbortController();
+		// A failure is the search's to say: it asks the same kb.
+		void load(aborted.signal).then((result) => {
+			if (!aborted.signal.aborted && result.kind === "done") setTypes(result.value);
+		});
+		return () => aborted.abort();
+	}, []);
+	if (types.length === 0) return null;
+	return (
+		<Dropdown.Root<string, true>
+			multiple
+			onOpenChange={popup.onOpenChange}
+			onValueChange={(next) => onPick(types.filter((type) => next.includes(type)))}
+			open={popup.open}
+			value={[...picked]}
+		>
+			<Dropdown.Control>
+				<Dropdown.Trigger aria-label={t("types")} data-sysop-types="">
+					<Dropdown.Value>
+						{(value: readonly string[]) => (value.length === 0 ? t("allTypes") : value.join(", "))}
+					</Dropdown.Value>
+					<Dropdown.Icon />
+				</Dropdown.Trigger>
+				<Dropdown.Clear aria-label={t("clearTypes")} />
+			</Dropdown.Control>
+			<Dropdown.Portal>
+				<Dropdown.Positioner>
+					<Dropdown.Popup>
+						<Dropdown.List>
+							{types.map((type) => (
+								<Dropdown.Item data-sysop-type={type} key={type} value={type}>
+									<Dropdown.ItemText>{type}</Dropdown.ItemText>
+									<Dropdown.ItemIndicator />
+								</Dropdown.Item>
+							))}
+						</Dropdown.List>
+					</Dropdown.Popup>
+				</Dropdown.Positioner>
+			</Dropdown.Portal>
+		</Dropdown.Root>
+	);
+}
 
-function Results({ found, onOpen }: { readonly found: Found; readonly onOpen: (page: OpenedPage) => void }) {
+const NO_PROJECT: ProjectAt = { kind: "none" };
+
+const samePage = (a: PageSpot, b: PageSpot) => a.machine === b.machine && a.path === b.path;
+
+function Results({ found, onOpen }: { readonly found: Found; readonly onOpen: (path: string) => void }) {
 	const { t } = useMessages(messages);
 	if (found.kind === "no-project") return <Text>{t("noProject")}</Text>;
 	if (found.concepts.length === 0) return <Text>{t("nothing")}</Text>;
@@ -137,7 +249,10 @@ function Results({ found, onOpen }: { readonly found: Found; readonly onOpen: (p
 					data={{ "data-sysop-concept": path }}
 					key={path}
 					label={title}
-					onChoose={() => onOpen({ bundle: found.bundle, path })}
+					onChoose={() => {
+						const full = appendedPath(found.bundle, path);
+						if (full !== undefined) onOpen(full);
+					}}
 					plain
 				/>
 			))}

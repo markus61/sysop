@@ -12,6 +12,11 @@ printf '%s\\n' "$dir/bundle"
 cd "$dir" && OKF_BUNDLE="$dir/bundle" exec kb scan --json \${1+"--grep=$1"}`;
 export const NO_PROJECT = 3;
 
+/** Prints the folder of the project around the working folder. Exit 3: no project. */
+export const PROJECT = `${FIND_PROJECT}
+[ -n "$dir" ] || exit 3
+printf '%s\\n' "$dir"`;
+
 /** The concepts `SCAN` printed, as kb describes them. */
 function scanned(output: string): Record<string, unknown>[] {
 	const answer = JSON.parse(output.slice(output.indexOf("\n") + 1)) as { concepts?: unknown };
@@ -32,9 +37,19 @@ export function factsOf(output: string, path: string): Facts | null {
 const isTrust = (value: unknown): value is Facts["trust"] =>
 	value === "human-reviewed" || value === "machine-confirmed" || value === "unverified";
 
-/** What `SCAN` printed: the bundle's folder, and the concepts' names and paths below it. */
-export function foundOf(output: string): { bundle: string; concepts: { path: string; title: string }[] } {
-	const concepts = scanned(output).map((concept) => {
+/** The types of the concepts `SCAN` printed, each once, by name. */
+export function typesOf(output: string): string[] {
+	const types = scanned(output).flatMap(({ type }) => (typeof type === "string" && type !== "" ? [type] : []));
+	return [...new Set(types)].sort((a, b) => a.localeCompare(b, "en"));
+}
+
+/**
+ * What `SCAN` printed: the bundle's folder, and the names and paths below it of the concepts of one of `types` (none
+ * given: of any). kb itself takes one type only.
+ */
+export function foundOf(output: string, types: readonly string[]): { bundle: string; concepts: { path: string; title: string }[] } {
+	const wanted = scanned(output).filter(({ type }) => types.length === 0 || types.some((each) => each === type));
+	const concepts = wanted.map((concept) => {
 		if (typeof concept?.path !== "string") throw new Error("kb answered a concept without a path");
 		const { path, title } = concept;
 		return { path, title: typeof title === "string" && title.trim() !== "" ? title : path };

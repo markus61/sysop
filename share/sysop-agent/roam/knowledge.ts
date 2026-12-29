@@ -35,8 +35,22 @@ export const Knowledge = sysopPlugin.remote("knowledge", {
 	admission: obj({}),
 	state: {},
 	methods: {
-		/** Concepts of the project around `folder` whose ID, frontmatter or text contains `query`, in any case. */
-		search: method(obj({ folder: str({ min: 1, max: 4096 }), query: str({ min: 1, max: QUERY_MAX }) }), Found),
+		/**
+		 * Concepts of the project around `folder` whose ID, frontmatter or text contains `query`, in any case ("" for
+		 * all), and which are of one of `types` (none given: of any).
+		 */
+		search: method(
+			obj({
+				folder: str({ min: 1, max: 4096 }),
+				query: str({ max: QUERY_MAX }),
+				types: arr(str({ max: 200 }), { max: 100 }),
+			}),
+			Found,
+		),
+		/** The folder of the project around `folder`; `null` in none. */
+		project: method(obj({ folder: str({ min: 1, max: 4096 }) }), union([str(), nul()])),
+		/** The types the bundle around `folder` has, by name; none in no project. */
+		types: method(obj({ folder: str({ min: 1, max: 4096 }) }), arr(str())),
 		/** The facts of the page `path` below the bundle around `folder`; `null` for a page that is no concept (an index). */
 		facts: method(obj({ folder: str({ min: 1, max: 4096 }), path: str({ min: 1, max: 4096 }) }), union([Facts, nul()])),
 	},
