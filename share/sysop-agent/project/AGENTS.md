@@ -19,23 +19,15 @@ Use them instead of probing the system. Never run `ls -la ~` or similar broad li
 
 ## Documentation
 
+System docs live in `bundle/` (OKF 0.3, `OKF_BUNDLE` overrides the path), scripts in `scripts/`. Do not preload the whole bundle.
+
+- Find things: open `bundle/index.md` with your read tool, then only the relevant sub-indexes and concepts. If they do not lead you there, use `kb scan --grep "<text>"`, `kb findings open` or `kb resolutions "<text>"`. If sysop supplies a KB command path, use it.
+- When you answer from the bundle, cite the concepts and report their provenance, trust tier, status and freshness.
 - Read existing docs before changing anything. Docs may be partial or stale: verify against the live system and update them.
 - For changes not made by sysop, list the documentation updates and ask before writing them when the user confirms a change. This does not apply to preparing a root step: its script, undo and script concept are written without asking (see the `sysop-root-change` skill).
 - After a root run, act on its output (see "After the root run" in the `sysop-root-change` skill): update bundle facts the change affected and commit without asking, never claiming a change the output does not show.
-- Keep instructions concise and specific to local system administration. Place OKF 0.3 documents under `bundle/`. Run `kb check` (OKF validation plus finding, resolution and run-count links).
 
-### Token-efficient retrieval
-
-System docs live in `bundle/` (OKF 0.3). `OKF_BUNDLE` is a directory path, never a registry key; no bundle registration is needed. Do not preload the whole bundle. Use your read tool for Markdown; use [kb](bundle/documentation/kb.md) for context, discovery and checks. If sysop supplies a KB command path, use it for those commands.
-
-1. **Orient:** Open `index.md` under `OKF_BUNDLE` (default: `bundle/`) with your read tool, then open only the relevant sub-indexes.
-2. **Locate:** If the indexes do not identify the files you need, use `kb scan --grep "<text>"`, then read selected concepts. `kb scan` delegates to the `okf-consume` skill's scanner (`OKF_SCANNER` overrides its path); it supports type/tag filters and trust/freshness audits, e.g. `kb scan --type Finding --tag open`. Results are inventories, not ranked, token-budgeted snippets. `--grep` is a literal case-insensitive substring match over the full file. `--current` includes stable/draft concepts even if stale or tagged resolved; it is not an open-findings filter.
-3. **Verify:** Open only the relevant concepts directly with your read tool; inventory metadata is for discovery, not verification. When answering from the bundle, follow `okf-consume` if available. Cite the supporting concepts and report their provenance, trust tier, lifecycle status and freshness.
-4. Scripts are not in the bundle. They live in the `scripts/` directory of this repository, outside `bundle/` (path in `users/<login>.md`), and are documented in `bundle/resolutions/` as concepts of `type: Resolution`. Discover only those with `kb resolutions "<text>"` or `kb scan --type Resolution --grep "<text>"`; there is no token budget. Open a script file only when running or changing it. Explanations for the human reader (the `sysop` wrapper, reference copies of other scripts) are `type: Documentation` in `bundle/documentation/`.
-5. Findings (something wrong, risky or worth a decision) are concepts of `type: Finding` in `bundle/findings/`. State (`open`, `accepted`, `resolved`) and severity (`high`, `medium`, `low`) are tags. List them with `kb findings [tag ...]`, e.g. `kb findings open high`. Discovery does not implicitly hide resolved findings; select `open` or `resolved` tags explicitly. To close one, change its state tag and write its Resolution section. `resolved` always links the resolution that fixed it (`/resolutions/<name>.md`), and that resolution links the finding back. `accepted` gives the reason. `kb check` rejects a resolved finding without that link in both directions.
-6. Use `bundle/log.md` only for history questions.
-
-Use `kb scan --json` only for scripting (metadata in `.concepts[]`). The old search commands `find`, `explore`, `sources`, `json` and `text` are retired; do not use their flags or `.sources[]` schema.
+**Read the `sysop-docs` skill before you write to `bundle/`, change the state of a finding, commit in this repository, or audit the bundle.** Your skill list has its path; if it is not listed, read `.agents/skills/sysop-docs/SKILL.md`. The script concept of a root step needs only the `sysop-root-change` skill.
 
 ## Root privileges
 
@@ -54,6 +46,4 @@ These rules always apply:
 
 ## This git repository
 
-Commit user-verified changes to the bundle. The repository tracks only `bundle/` and `scripts/`; `sysop-init` sets that up and enables `kb check` before each commit. A hook adds the trailer `Pi-Session: <id>` from `$PI_SESSION_ID`, so commit from your bash tool and never remove or invent that line. To find the session behind a change, use `git log --grep "Pi-Session: <id>"`. Scripts live in `scripts/` of this same repository: commit user-verified scripts there, never into `bundle/`.
-
-Only the directory containing this file is the repository: run `git` from there, never `git -C ~`. `/etc` is tracked separately by etckeeper and needs root.
+Only the directory containing this file is the repository, and it tracks only `bundle/` and `scripts/`. Run `git` from there, never `git -C ~`. `/etc` is tracked separately by etckeeper and needs root.

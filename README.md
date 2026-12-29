@@ -125,7 +125,7 @@ that payload but leaves the user's extension copy intact.
 | `bin/sysop-init` | Creates and updates a project (`--update`, `--no-agent`, `--no-git`). |
 | `bin/kb` | The bundle reader and checker, installed on every machine. |
 | `share/sysop/project/` | The commit hooks (`kb check`, `Pi-Session` trailer) and `scripts/README.md`. |
-| `share/sysop-agent/` | `AGENTS.md`, `INIT.md`, the `sysop-root-change` skill, agent rules, the `install` and `sysop` pages, and the Pi extension. |
+| `share/sysop-agent/` | `AGENTS.md`, `INIT.md`, the `sysop-root-change` and `sysop-docs` skills, agent rules, the `install` and `sysop` pages, and the Pi extension. |
 | `share/sysop/bundle/` | Skeleton bundle: router, stub `localhost.md`, empty indexes for users, findings and resolutions, and the `kb` page. |
 | `share/sysop/VERSION` | Package version. |
 | `tests/run.sh`, `tests/kb.sh`, `tests/pi-wrapper.sh` | Smoke, filesystem/scanner and Pi integration tests (`make test`) using temporary state and mock agents and checks that agent runs never switch accounts. |

@@ -36,7 +36,7 @@ output, exit status, and a read-only record: `/etc` commit before and after, unc
 
 - Verify the actual state without root and tell the user the result. Never claim a change the output does not show, and never paste secrets from the output.
 - Do not edit the script concept for the result: `sysop-sudo` records the apply count.
-- **Exit status 0:** update the bundle facts the change affected (runbook, findings with state tag and Resolution section, `bundle/log.md`), run `kb check`, and stage and commit only those changes. If the check or the hook fails, fix the docs and commit again.
+- **Exit status 0:** update the bundle facts the change affected (runbook, findings with state tag and Resolution section, `bundle/log.md`), run `kb check`, and stage and commit only those changes. Read the `sysop-docs` skill for this. If the check or the hook fails, fix the docs and commit again.
 - **Other exit status:** diagnose from the output without root and explain. When a corrected or follow-up root script is needed, prepare it like any root step (script, undo, concept), give the risk assessment and hand over `Needs root: sysop-sudo <script-name>` again; otherwise suggest the next steps, recommendation first.
 
 ## etckeeper

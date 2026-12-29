@@ -71,8 +71,9 @@ with tempfile.TemporaryDirectory() as tmp:
     rules = (workspace / "AGENTS.md").read_text()
     assert f"ssh -t alpha sysop-sudo --sysop-path {project} <script-name>" in rules
     assert "## Root privileges" in rules and "# INSTRUCTIONS" in rules
-    skill = ".agents/skills/sysop-root-change/SKILL.md"
-    assert (workspace / skill).read_bytes() == (ROOT / "share/sysop-agent/project" / skill).read_bytes()
+    for name in ("sysop-docs", "sysop-root-change"):
+        skill = f".agents/skills/{name}/SKILL.md"
+        assert (workspace / skill).read_bytes() == (ROOT / "share/sysop-agent/project" / skill).read_bytes()
     assert "@HOST@" not in rules and "configs on localhost" not in rules
     assert (workspace / ".pi/extensions/sysop-remote.ts").read_bytes() == \
         (ROOT / "share/sysop-agent/pi/sysop-remote.ts").read_bytes()

@@ -14,7 +14,7 @@
 # installed, which is where Pi runs. A remote does not need them.
 #
 # Managed files, copied again by --update (review bundle/ with git diff):
-#   AGENTS.md, INIT.md, .agents/skills/sysop-root-change/, the hooks in .githooks/, bundle/agents/sysop.md,
+#   AGENTS.md, INIT.md, .agents/skills/sysop-*/, the hooks in .githooks/, bundle/agents/sysop.md,
 #   bundle/documentation/{install,sysop,kb}.md. --update also refreshes shipped
 #   links in the agents and documentation indexes. Other files are written once and never overwritten.
 set -euo pipefail
@@ -124,7 +124,7 @@ for hook in pre-commit prepare-commit-msg; do
     [[ -x $target/.githooks/$hook ]] || chmod +x "$target/.githooks/$hook"
 done
 if [[ $agent == true ]]; then
-    for rel in AGENTS.md INIT.md .agents/skills/sysop-root-change/SKILL.md; do put "$agent_share/project/$rel" "$target/$rel" managed; done
+    for rel in AGENTS.md INIT.md .agents/skills/sysop-{docs,root-change}/SKILL.md; do put "$agent_share/project/$rel" "$target/$rel" managed; done
 fi
 
 put_bundle() {

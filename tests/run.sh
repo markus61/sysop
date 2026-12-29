@@ -66,11 +66,16 @@ PI_BIN="$tmp/missing-pi" "$root/bin/sysop-init" --no-register --no-git "$tmp/req
 check "sysop-init reports a missing configured Pi executable" grep -F "missing Pi executable: $tmp/missing-pi" "$tmp/requirements.log"
 check "install.md and kb.md are in the bundle" test -f "$project/bundle/documentation/install.md" -a -f "$project/bundle/documentation/kb.md"
 skill=.agents/skills/sysop-root-change/SKILL.md
-check "the root skill is installed unchanged" cmp "$root/share/sysop-agent/project/$skill" "$project/$skill"
+check "the skills are installed unchanged" diff -r "$root/share/sysop-agent/project/.agents" "$project/.agents"
 check "AGENTS.md keeps the root safety rules and points at the skill" bash -c '
     for text in "An agent never invokes" "Do not trigger a reboot" "Needs root: sysop-sudo <script-name>" \
         "never paste secrets" "Read the \`sysop-root-change\` skill in full" "'"$skill"'"; do
         grep -qF "$text" "$1/AGENTS.md" || exit 1
+    done' _ "$project"
+check "AGENTS.md points at the docs skill, which has the finding and commit rules" bash -c '
+    grep -qF ".agents/skills/sysop-docs/SKILL.md" "$1/AGENTS.md" &&
+    for text in "name: sysop-docs" "kb check" "both directions" "Pi-Session" "kb scan --type Finding"; do
+        grep -qF "$text" "$1/.agents/skills/sysop-docs/SKILL.md" || exit 1
     done' _ "$project"
 check "the root skill has the script, etckeeper and result rules" bash -c '
     head -n 2 "$1" | grep -qx "name: sysop-root-change" &&
