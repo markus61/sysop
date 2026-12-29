@@ -50,7 +50,7 @@ doctor:
 install: install-bundle
 install-bundle:
 	install -d $(BINDIR) $(DATADIR)
-	install -m 755 bin/sysop bin/sysop-sudo bin/sysop-init bin/kb $(BINDIR)/
+	install -m 755 bin/sysop bin/sysop-sudo bin/sysop-results bin/sysop-init bin/kb $(BINDIR)/
 	cp -a share/sysop/project share/sysop/bundle share/sysop/okf share/sysop/VERSION $(DATADIR)/
 	# Remove retired payload files on upgrades, never installed system services.
 	rm -f $(DATADIR)/systemd/sysop-opencode.service $(DATADIR)/project/opencode.jsonc.in $(DATADIR)/bundle/agents/opencode.md $(DATADIR)/pi/sysop-approval.ts $(DATADIR)/pi/sysop-delivery.ts
@@ -72,7 +72,7 @@ agent:
 
 uninstall: uninstall-bundle
 uninstall-bundle:
-	rm -f $(BINDIR)/sysop $(BINDIR)/sysop-sudo $(BINDIR)/sysop-init $(BINDIR)/kb
+	rm -f $(BINDIR)/sysop $(BINDIR)/sysop-sudo $(BINDIR)/sysop-results $(BINDIR)/sysop-init $(BINDIR)/kb
 	rm -rf $(DATADIR)
 
 uninstall-agent:

@@ -23,9 +23,8 @@ import uuid
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}\Z")
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,254}\Z")
 OID = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
-ROUTE_LIMIT = 65536
-DELIVERY_LIMIT = 131072
-DELIVERY_TIMEOUT = 2
+RESULT_DAYS = 30
+DELIVERY_WAIT = 5
 SESSION = re.compile(rb'''^SESSION_ID=(?:(['"])([A-Za-z0-9][A-Za-z0-9_.-]{0,254})\1|([A-Za-z0-9][A-Za-z0-9_.-]{0,254}))[ \t]*(?:#.*)?$''')
 # Fixed on purpose: an environment override would let any process of the user
 # swap the sudo that asks for the password or the repository root runs git in.
@@ -186,197 +185,77 @@ def private_dir(path):
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise RunError(f"not a private user directory: {path}")
+        raise RunError(f"must be a directory only you can access: {path}; try chmod 700")
 
 
-def load_routes(directory, repair=False):
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    with os.fdopen(os.open("pi-session", flags, dir_fd=directory), "rb") as file:
-        info = os.fstat(file.fileno())
-        # Registration may tighten a readable registry, but must not trust a
-        # file that other users could have written.
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_mode & (0o022 if repair else 0o077)):
-            raise RunError("~/.sysop/pi-session must be a private regular file owned by you")
-        data = file.read(ROUTE_LIMIT + 1)
-    if len(data) > ROUTE_LIMIT:
-        raise RunError("~/.sysop/pi-session exceeds the size limit")
-
-    def unique(pairs):
-        result = dict(pairs)
-        if len(result) != len(pairs):
-            raise ValueError("duplicate route key")
-        return result
-
+def session_listening(sid):
+    """Whether sysop-results follows this session (it locks the same byte)."""
+    offset = int(hashlib.sha256(sid.encode("ascii")).hexdigest()[:8], 16)
     try:
-        config = json.loads(data, object_pairs_hook=unique)
-    except (ValueError, RecursionError) as exc:
-        raise RunError("invalid JSON in ~/.sysop/pi-session") from exc
-    if (not isinstance(config, dict) or type(config.get("version")) is not int or config["version"] != 1
-            or not isinstance(config.get("projects"), dict)):
-        raise RunError("~/.sysop/pi-session must be a version-1 route registry")
-    return config
-
-
-def route_registry_dir():
-    return Path.home() / ".sysop"
-
-
-def find_route(project, sid):
-    if not sid:
-        return None, "no SESSION_ID in the script or apply record"
-    try:
-        directory = os.open(route_registry_dir(), os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
-        try:
-            info = os.fstat(directory)
-            if info.st_uid != os.getuid() or info.st_mode & 0o077:
-                raise RunError("~/.sysop must be private and owned by you")
-            routes = load_routes(directory)["projects"].get(str(project), {})
-        finally:
-            os.close(directory)
-        route = routes.get(sid) if isinstance(routes, dict) else None
-        if isinstance(route, str) and ID.fullmatch(route):
-            return route, None
-        return None, "no valid route for this project and SESSION_ID"
-    except FileNotFoundError:
-        return None, "missing ~/.sysop/pi-session"
-    except OSError:
-        return None, "could not open ~/.sysop/pi-session (symlinks are not allowed)"
-    except RunError as exc:
-        return None, str(exc)
-
-
-def register_route(project, sid):
-    path = route_registry_dir()
-    path.mkdir(mode=0o700, exist_ok=True)
-    directory = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
-    try:
-        if os.fstat(directory).st_uid != os.getuid():
-            raise RunError("~/.sysop must be owned by you")
-        os.fchmod(directory, 0o700)
-        fcntl.flock(directory, fcntl.LOCK_EX)
-        try:
-            config = load_routes(directory, repair=True)
-        except FileNotFoundError:
-            config = {"version": 1, "projects": {}}
-        routes = config["projects"].setdefault(str(project), {})
-        if not isinstance(routes, dict):
-            raise RunError("invalid project entry in ~/.sysop/pi-session")
-        route = routes.setdefault(sid, sid)
-        if not isinstance(route, str) or not ID.fullmatch(route):
-            raise RunError("invalid existing route for this SESSION_ID in ~/.sysop/pi-session")
-        data = (json.dumps(config, indent=2) + "\n").encode()
-        if len(data) > ROUTE_LIMIT:
-            raise RunError("updated ~/.sysop/pi-session would exceed the size limit")
-        atomic_write(path / "pi-session", data)
-    finally:
-        os.close(directory)
-    return route
-
-
-def delivery_socket(sid):
-    override = os.environ.get("SYSOP_PI_DELIVERY_SOCKET")
-    if override:
-        if not NAME.fullmatch(override):
-            raise RunError("SYSOP_PI_DELIVERY_SOCKET must be a socket basename under ~/.sysop")
-        return override
-
-    key = hashlib.sha256(sid.encode("ascii")).hexdigest()[:32]
-    path = route_registry_dir()
-    directory = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
-    try:
-        info = os.fstat(directory)
-        if info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise RunError("~/.sysop must be private and owned by you")
-        try:
-            fd = os.open(f"pi-endpoint-{key}", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-        except FileNotFoundError:
-            return f"pi-{key}.sock"
-        with os.fdopen(fd, "rb") as record:
-            info = os.fstat(record.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-                raise RunError("unsafe Pi endpoint record")
-            value = record.read(256)
-        if not re.fullmatch(rb"pi-forward-[a-f0-9]{24}\.sock\n", value):
-            raise RunError("invalid Pi endpoint record")
-        return value[:-1].decode("ascii")
-    finally:
-        os.close(directory)
-
-
-def deliver_result(path):
-    """Remove an outbox event only after the live receiver confirms persistence."""
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
-        info = os.fstat(file.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise RunError("outbox event is not a private user-owned regular file")
-        data = file.read(DELIVERY_LIMIT + 1)
-    if len(data) > DELIVERY_LIMIT:
-        raise RunError("outbox event exceeds the size limit")
-    try:
-        event = json.loads(data)
-        sid, run_id = event["session_id"], event["run_id"]
-        if not ID.fullmatch(sid) or not ID.fullmatch(run_id) or path.name != f"{run_id}.json":
-            raise ValueError("invalid outbox identity")
-    except (ValueError, KeyError, TypeError, RecursionError) as exc:
-        raise RunError("invalid outbox event") from exc
-
-    endpoint = route_registry_dir() / delivery_socket(sid)
-    info = endpoint.lstat()
-    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
-        raise RunError("Pi endpoint is not a user-owned socket")
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-        deadline = time.monotonic() + DELIVERY_TIMEOUT
-        conn.settimeout(DELIVERY_TIMEOUT)
-        conn.connect(str(endpoint))
-        conn.settimeout(max(0.001, deadline - time.monotonic()))
-        conn.sendall(data)
-        conn.shutdown(socket.SHUT_WR)
-        reply = bytearray()
-        while len(reply) < 1024 and b"\n" not in reply:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("Pi acknowledgement timed out")
-            conn.settimeout(remaining)
-            chunk = conn.recv(1024 - len(reply))
-            if not chunk:
-                break
-            reply.extend(chunk)
-    try:
-        if not reply.endswith(b"\n"):
-            raise ValueError("missing acknowledgement terminator")
-        ack = json.loads(reply)
-        if ack == {"status": "persisted", "run_id": run_id}:
-            path.unlink(missing_ok=True)
-            return
-        if isinstance(ack, dict) and ack.get("status") == "rejected":
-            raise RunError("Pi rejected the event or route")
-    except (ValueError, RecursionError) as exc:
-        raise RunError("invalid or missing Pi acknowledgement") from exc
-    raise RunError("Pi has not confirmed persistence; retry delivery later")
-
-
-def try_delivery(path):
-    try:
-        deliver_result(path)
-        note(f"result delivered to Pi: {path.stem}")
+        with os.fdopen(os.open(Path.home() / ".sysop/followers", os.O_RDWR | os.O_NOFOLLOW), "r+b") as lock:
+            fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, offset)
+    except (BlockingIOError, PermissionError):
         return True
-    except (OSError, RunError) as exc:
-        note(f"result queued; delivery pending for {path.name!r}: {str(exc)!r}")
-        return False
+    except OSError:
+        pass
+    return False
 
 
-def retry_delivery():
-    outbox = route_registry_dir() / "outbox"
-    if not outbox.exists() and not outbox.is_symlink():
-        return 0
+def outbox_dir():
+    outbox = Path.home() / ".sysop" / "outbox"
     private_dir(outbox.parent)
     private_dir(outbox)
-    success = True
-    for path in sorted(outbox.glob("*.json")):
-        if not try_delivery(path):
-            success = False
-    return 0 if success else 1
+    return outbox
+
+
+def result_target(sid, disabled):
+    """The session to queue the result for, and what the operator is told."""
+    if disabled:
+        return None, "log only (--no-result)"
+    if not sid:
+        return None, "log only (no SESSION_ID in the script)"
+    try:
+        outbox_dir()
+    except (OSError, RunError) as exc:
+        return None, f"log only ({exc})"
+    state = "listening" if session_listening(sid) else "not open here; waits until it is"
+    return sid, f"Pi session {sid} ({state})"
+
+
+def queue_result(sid, log, **event):
+    outbox = outbox_dir()
+    for old in outbox.glob("*.json"):  # nobody reopened that session; the log remains
+        try:
+            if time.time() - old.stat().st_mtime > RESULT_DAYS * 86400:
+                old.unlink()
+        except OSError:
+            pass
+    with log.open("rb") as file:
+        size = file.seek(0, os.SEEK_END)
+        file.seek(max(0, size - 12000))
+        excerpt = file.read().decode("utf-8", errors="replace")
+    queued = outbox / (event["run_id"] + ".json")
+    atomic_write(queued, (json.dumps(dict(event, version=2, session_id=sid, log=str(log), output=excerpt,
+                                          truncated=size > 12000)) + "\n").encode())
+    directory = os.open(outbox, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+    return queued
+
+
+def report_result(sid, queued):
+    """Pi removes the result once it is saved in the session."""
+    deadline = time.monotonic() + DELIVERY_WAIT
+    while session_listening(sid) and time.monotonic() < deadline:
+        if not queued.exists():
+            break
+        time.sleep(0.1)
+    if queued.exists():
+        note(f"result queued for Pi session {sid}; it is delivered when that session is open and ready")
+    else:
+        note(f"result delivered to Pi session {sid}")
 
 
 def latest_apply(ledger):
@@ -392,15 +271,14 @@ def latest_apply(ledger):
     raise RunError("nothing to undo: no outstanding undoable apply")
 
 
-def confirm(host, script, action, count, route_problem, details, review):
+def confirm(host, script, action, count, result_to, details, review):
     try:
         # Do not accept piped input, even if the caller has a controlling tty.
         if not sys.stdin.isatty():
             raise RunError("execution requires terminal confirmation (for SSH, allocate a tty)")
-        route_status = f"unavailable ({route_problem})" if route_problem else "available"
         with open("/dev/tty", "rb", buffering=0) as reader, open("/dev/tty", "w", buffering=1) as writer:
             writer.write(f"Machine:    {host}\nAction:     {action}\nScript:     {script}\n"
-                         f"Run count:  {count}\nPi route:   {route_status}\n{visible(details)}\n")
+                         f"Run count:  {count}\nResult to:  {result_to}\n{visible(details)}\n")
             while True:
                 # Only an answer typed after this prompt counts, not typeahead.
                 termios.tcflush(reader, termios.TCIFLUSH)
@@ -489,15 +367,6 @@ class Project:
             raise RunError("no script of yours found; name one or use --list")
         return max(candidates)[1]
 
-    def register_pi_route(self, script):
-        name = self.select(script)
-        with (self.scripts / name).open("rb") as file:
-            sid = session_id(file.read(65536))
-        if not sid:
-            raise RunError(f"{name} has no literal SESSION_ID; no route registered")
-        route = register_route(self.path, sid)
-        note(f"registered route {route} for {name} (session {sid}); results will be queued locally")
-
     def head(self):
         return git(self.top, "rev-parse", "HEAD").decode().strip()
 
@@ -585,13 +454,24 @@ class Project:
                     status = match[1].decode()
             record[field] = status
             self.append_ledger(record)
+            count = None
             note(f"recorded interrupted {record[1]} with exit status {status}; check the log: {str(log)!r}")
             if record[1] == "apply":
                 try:
-                    bump_count(self.bundle / "resolutions" / (record[2] + ".md"))
+                    count = bump_count(self.bundle / "resolutions" / (record[2] + ".md"))
                     note("run count updated in the resolution but not committed")
                 except (OSError, RunError, UnicodeError) as exc:
                     note(f"could not record count in resolution: {exc}")
+            sid = data.get("session")
+            if isinstance(sid, str) and ID.fullmatch(sid):
+                undo = record[1] == "undo"
+                try:
+                    queue_result(sid, log, run_id=record[0], project=str(self.path), machine=socket.gethostname(),
+                                 action=record[1], script=record[3] + ".undo" if undo else record[2],
+                                 commit=record[4 if undo else 3], started=True, exit_status=int(status), run_count=count)
+                    note(f"result queued for Pi session {sid}")
+                except (OSError, RunError) as exc:
+                    note(f"could not queue the result for Pi: {exc}; see the log")
         self.pending.unlink()
         self.sync_state()
         return 0
@@ -723,7 +603,7 @@ class Project:
         host = socket.gethostname()
         if not host or not all(c.isprintable() for c in host):
             raise RunError("invalid machine hostname")
-        route, route_problem = find_route(self.path, sid)
+        result_sid, result_to = result_target(sid, args.no_result)
         details = f"SHA-256:    {hashlib.sha256(text).hexdigest()}\n"
         if args.undo:
             details += f"Undoes run: {original}\n"
@@ -743,7 +623,7 @@ class Project:
                 shown += "\n== changes to commit ==\n" + diff.decode("utf-8", errors="backslashreplace")
             return shown
 
-        if not confirm(host, script, action, count if count is not None else "unavailable", route_problem, details, review):
+        if not confirm(host, script, action, count if count is not None else "unavailable", result_to, details, review):
             raise RunError("declined; nothing was run")
         commit = self.commit(head, tree, paths, f"sysop-sudo: {script} (confirmed on target)") if paths else tree
         blob = git(self.top, "rev-parse", f"{commit}:{(self.prefix / script).as_posix()}").decode().strip()
@@ -762,17 +642,17 @@ class Project:
             record = [stamp, action, name, commit, blob, "-", sid or "-", flavor]
         # Durable before root starts: a lost result must block later runs,
         # or --undo would pick the apply before this one.
-        self.write_pending(dict(record=record, marker=marker, log=str(log)))
+        self.write_pending(dict(record=record, marker=marker, log=str(log), session=result_sid))
         handlers = {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
         try:
             return self.execute(command, log, archive, record, marker, script, name, action, host, commit, count,
-                                concept, rel_concept, concept_snapshot, route, sid, temp, handlers)
+                                concept, rel_concept, concept_snapshot, result_sid, temp, handlers)
         finally:
             for number, handler in handlers.items():
                 signal.signal(number, handler)
 
     def execute(self, command, log, archive, record, marker, script, name, action, host, commit, count,
-                concept, rel_concept, concept_snapshot, route, sid, temp, handlers):
+                concept, rel_concept, concept_snapshot, result_sid, temp, handlers):
         stamp = record[0]
         with log.open("xb") as output, archive.open("rb") as snapshot:
             output.write(f"Machine: {host}\nAction: {action}\nScript: {script}\nCommit: {commit}\n\n".encode())
@@ -817,36 +697,20 @@ class Project:
                         self.commit(current, counted, [rel_concept], f"sysop-sudo: {name} run {count} (exit {status})")
                 except (OSError, RunError, sp.CalledProcessError, UnicodeError) as exc:
                     note(f"could not record count in resolution: {exc}")
-        if route:
+        if result_sid:
             try:
-                outbox = Path.home() / ".sysop" / "outbox"
-                private_dir(outbox.parent)
-                private_dir(outbox)
-                with log.open("rb") as file:
-                    size = file.seek(0, os.SEEK_END)
-                    file.seek(max(0, size - 12000))
-                    excerpt = file.read().decode("utf-8", errors="replace")
-                event = dict(version=1, run_id=stamp, route_id=route, session_id=sid, project=str(self.path),
-                             machine=host, action=action, script=script, commit=commit, started=started,
-                             exit_status=status, run_count=count, log=str(log), output=excerpt, truncated=size > 12000)
-                queued = outbox / (stamp + ".json")
-                atomic_write(queued, (json.dumps(event) + "\n").encode())
-                directory = os.open(outbox, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-                try:
-                    os.fsync(directory)
-                finally:
-                    os.close(directory)
+                queued = queue_result(result_sid, log, run_id=stamp, project=str(self.path), machine=host,
+                                      action=action, script=script, commit=commit, started=started,
+                                      exit_status=status, run_count=count)
             except (OSError, RunError) as exc:
-                note(f"could not durably queue result: {exc}; see local log")
+                note(f"could not queue the result for Pi: {exc}; see the log")
             else:
                 for number, handler in handlers.items():
                     signal.signal(number, handler)
                 try:
-                    try_delivery(queued)
+                    report_result(result_sid, queued)
                 except KeyboardInterrupt:
-                    note("delivery interrupted; use --deliver-pi-results to retry, not the script")
-        else:
-            note("Pi route unavailable; result kept in the local log")
+                    note("stopped waiting; the result stays queued for Pi")
         return status
 
 
@@ -856,28 +720,19 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true", help="list eligible scripts without prompting")
     mode.add_argument("--undo", action="store_true", help="undo the latest outstanding apply")
-    mode.add_argument("--register-pi-route", action="store_true",
-                      help="set up the named script's result route without running it or invoking sudo")
-    mode.add_argument("--deliver-pi-results", action="store_true",
-                      help="retry queued delivery to live Pi without running a script or invoking sudo")
     mode.add_argument("--record-interrupted", action="store_true",
                       help="record a root run whose result was lost, after checking its log; does not invoke sudo")
     parser.add_argument("script", nargs="?", help="script basename (default: newest script owned by you)")
     parser.add_argument("--non-interactive", action="store_true", help="use sudo -n after terminal confirmation; needs a NOPASSWD sudo policy")
+    parser.add_argument("--no-result", action="store_true", help="keep the result in the log; do not queue it for Pi")
     args = parser.parse_args()
     if args.script is not None and (args.undo or args.list or args.record_interrupted):
         parser.error("--undo, --list and --record-interrupted do not take a script name")
-    if args.register_pi_route and (not args.script or args.non_interactive):
-        parser.error("--register-pi-route requires a script name and does not use --non-interactive")
-    if args.deliver_pi_results and (args.script or args.non_interactive):
-        parser.error("--deliver-pi-results does not take a script name or --non-interactive")
     os.umask(0o077)
     try:
         if not args.list and os.geteuid() == 0:
             raise RunError("run as your normal user; sysop-sudo invokes sudo itself")
-        if args.deliver_pi_results:
-            return retry_delivery()
-        if not (args.list or args.register_pi_route or args.record_interrupted):
+        if not (args.list or args.record_interrupted):
             # Refuse before pinning or committing, even if a sysop child
             # invokes this runner by absolute path with a pseudo-terminal.
             with open("/proc/self/status", encoding="utf-8") as status:
@@ -888,9 +743,6 @@ def main():
         project = Project(args.sysop_path)
         if args.list:
             project.list()
-            return 0
-        if args.register_pi_route:
-            project.register_pi_route(args.script)
             return 0
         return project.run(args)
     except sp.CalledProcessError as exc:

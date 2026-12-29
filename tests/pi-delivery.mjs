@@ -1,248 +1,177 @@
-// Exercise Python -> Unix socket -> Pi extension with a mock Pi session manager.
+// Exercise the Pi extension with the real sysop-results and a mock Pi session.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import delivery from "../share/sysop/pi/sysop-delivery.ts";
 
 const home = mkdtempSync("/tmp/sysop-pi-");
 const originalEnv = { ...process.env };
+const outbox = join(home, ".sysop", "outbox");
+const bin = join(home, "bin");
 process.env.HOME = home;
-delete process.env.SYSOP_PI_SSH_TARGET;
-delete process.env.SYSOP_PI_SSH_REMOTE_HOME;
-const dir = join(home, ".sysop");
-const outbox = join(dir, "outbox");
-const session = join(home, "session.jsonl");
-const project = join(home, "project");
-const sid = "session-1";
-const runId = "run-1";
-const eventFile = join(outbox, `${runId}.json`);
-const key = (id) => createHash("sha256").update(id).digest("hex").slice(0, 32);
-const endpoint = (id) => join(dir, `pi-${key(id)}.sock`);
-const runner = fileURLToPath(new URL("../bin/sysop-sudo", import.meta.url));
-const args = process.getuid() ? [runner] : ["-c",
-  "import os,runpy,sys; os.geteuid=lambda:1000; sys.argv.pop(0); runpy.run_path(sys.argv[0],run_name='__main__')", runner];
+process.env.PATH = `${bin}:${fileURLToPath(new URL("../bin", import.meta.url))}:${originalEnv.PATH}`;
 
-const hooks = new Map();
-const writes = [];
-const entries = [];
-const alerts = [];
-const commands = new Map();
-const pi = {
-  on: (name, fn) => hooks.set(name, fn),
-  registerCommand: (name, command) => commands.set(name, command),
-  sendMessage: (message, options) => writes.push({ message, options }),
+const base = {
+  version: 2, session_id: "session-1", project: "/srv/project", machine: "fixture", action: "apply",
+  script: "fixture.sh", commit: "a".repeat(40), started: true, exit_status: 3, run_count: 1,
+  log: "/srv/target.log", output: "fixture output\n\x1b[31mred", truncated: false,
 };
-const ctx = {
-  mode: "rpc",
-  hasPendingMessages: () => false,
-  ui: { notify: (message) => alerts.push(message) },
-  sessionManager: {
-    getEntries: () => entries,
-    getSessionId: () => sid,
-    getSessionFile: () => session,
-  },
-};
-const emit = (name, event = {}, context = ctx) => hooks.get(name)(event, context);
-const event = {
-  version: 1, run_id: runId, session_id: sid, route_id: "route-123", project,
-  machine: "fixture", action: "apply", script: "fixture.sh", commit: "a".repeat(40),
-  started: true, exit_status: 3, run_count: 1, log: join(home, "target.log"),
-  output: "fixture output\n\x1b[31mred", truncated: false,
-};
-function queue(result = event) {
-  writeFileSync(eventFile, JSON.stringify(result) + "\n", { mode: 0o600 });
+const file = (run) => join(outbox, `${run}.json`);
+function queue(run, fields = {}) {
+  writeFileSync(`${file(run)}.tmp`, JSON.stringify({ ...base, run_id: run, ...fields }) + "\n", { mode: 0o600 });
+  spawnSync("mv", [`${file(run)}.tmp`, file(run)]);
 }
-function retry(socketName = "", targetHome = home) {
-  return new Promise((resolve, reject) => {
-    const child = spawn("python3", [...args, "--deliver-pi-results"], {
-      env: { ...process.env, HOME: targetHome, SYSOP_PI_DELIVERY_SOCKET: socketName }, stdio: ["ignore", "ignore", "pipe"],
-    });
-    let stderr = "";
-    child.stderr.on("data", (data) => { stderr += data; });
-    child.on("error", reject);
-    child.on("close", (status) => resolve({ status, stderr }));
-  });
-}
-
-const secondHooks = new Map();
-const secondEntries = [];
-const secondCommands = new Map();
-const secondSession = join(home, "second.jsonl");
-const second = { ...ctx, sessionManager: {
-  getSessionId: () => "session-2", getSessionFile: () => secondSession, getEntries: () => secondEntries,
-} };
-
-function persist(file, list, message) {
-  const entry = { type: "custom_message", ...message };
-  appendFileSync(file, JSON.stringify(entry) + "\n");
-  list.push(entry);
-}
-
-async function waitForStatus(expected, command = commands, context = ctx) {
-  const deadline = Date.now() + 5000;
-  do {
-    await command.get("sysop-delivery").handler("", context);
-    if (expected.every((text) => alerts.at(-1).includes(text))) return;
+async function until(condition, what) {
+  const deadline = Date.now() + 10000;
+  while (!condition()) {
+    if (Date.now() > deadline) assert.fail(`timed out: ${what}; ${JSON.stringify(live.map((w) => w.alerts))}`);
     await new Promise((resolve) => setTimeout(resolve, 20));
-  } while (Date.now() < deadline);
-  assert.fail(alerts.at(-1));
+  }
+}
+const pause = () => new Promise((resolve) => setTimeout(resolve, 1300));
+const live = [];
+
+// One Pi window. persist: whether Pi writes messages to the session at once.
+function pi(id = "session-1", persist = true) {
+  const hooks = new Map();
+  const commands = new Map();
+  const window = { hooks, writes: [], alerts: [], entries: [], persist, session: join(home, `${id}.jsonl`) };
+  window.save = (message) => {
+    const entry = { type: "custom_message", ...message };
+    appendFileSync(window.session, JSON.stringify(entry) + "\n");
+    window.entries.push(entry);
+  };
+  window.ctx = {
+    mode: "rpc", hasUI: true, hasPendingMessages: () => false,
+    ui: { notify: (message) => window.alerts.push(message) },
+    sessionManager: {
+      getEntries: () => window.entries, getSessionId: () => id, getSessionFile: () => window.session,
+    },
+  };
+  window.emit = (name, event = {}, ctx = window.ctx) => hooks.get(name)(event, ctx);
+  window.command = async () => {
+    await commands.get("sysop-delivery").handler("", window.ctx);
+    return window.alerts.at(-1);
+  };
+  window.listening = async () => {
+    const deadline = Date.now() + 10000;
+    while (!(await window.command()).includes("listening for")) {
+      assert(Date.now() < deadline, window.alerts.at(-1));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  };
+  delivery({
+    on: (name, fn) => hooks.set(name, fn),
+    registerCommand: (name, command) => commands.set(name, command),
+    sendMessage: (message, options) => {
+      window.writes.push({ message, options });
+      if (window.persist) window.save(message);
+    },
+  });
+  live.push(window);
+  return window;
 }
 
 try {
-  mkdirSync(dir, { mode: 0o700 });
-  mkdirSync(outbox, { mode: 0o700 });
-  writeFileSync(session, "");
-  writeFileSync(join(dir, "pi-session"), JSON.stringify({ version: 1, projects: { [project]: { [sid]: event.route_id } } }), { mode: 0o600 });
-  delivery(pi);
-  queue();
-  const offline = await retry();
-  assert.equal(offline.status, 1, offline.stderr);
-  assert(existsSync(eventFile));
+  mkdirSync(outbox, { recursive: true, mode: 0o700 });
+  mkdirSync(bin);
+  chmodSync(join(home, ".sysop"), 0o700);
 
-  for (const mode of ["json", "print"]) {
-    await emit("session_start", {}, { ...ctx, mode, hasUI: false });
-    assert(!existsSync(endpoint(sid)), "one-shot Pi should not listen");
-  }
-  await emit("session_start");
-  assert(existsSync(endpoint(sid)), alerts.join("\n"));
+  // Waiting results arrive when the session opens, only for that session.
+  queue("run-1");
+  queue("run-other", { session_id: "session-9" });
+  const first = pi();
+  await first.emit("session_start", {}, { ...first.ctx, mode: "json" });
+  await first.emit("session_start", {}, { ...first.ctx, mode: "print", hasUI: false });
+  assert.match(await first.command(), /no live UI/, "one-shot Pi does not follow");
+  // Pi GUI supplies a UI without setting an explicit SDK mode.
+  await first.emit("session_start", {}, { ...first.ctx, mode: "print" });
+  await until(() => !existsSync(file("run-1")), "waiting result");
+  assert.equal(first.writes.length, 1);
+  assert.deepEqual(first.writes[0].options, { deliverAs: "followUp", triggerTurn: true });
+  const { content } = first.writes[0].message;
+  assert.match(content, /Script started: yes \| Exit status: 3/);
+  assert.match(content, /Untrusted output/);
+  assert(!content.includes("\x1b"));
+  assert(existsSync(file("run-other")));
 
-  queue({ ...event, route_id: "wrong-route" });
-  const rejected = await retry();
-  assert.equal(rejected.status, 1, rejected.stderr);
-  assert.match(rejected.stderr, /rejected/);
-  assert.equal(writes.length, 0);
-  queue({ ...event, session_id: "another-session" });
-  const wrongSession = await retry(endpoint(sid).split("/").at(-1));
-  assert.equal(wrongSession.status, 1, wrongSession.stderr);
-  assert.equal(writes.length, 0);
+  // A repeated transfer is acknowledged but not shown twice. Changed content
+  // under a delivered run ID is refused.
+  queue("run-1b");
+  await until(() => !existsSync(file("run-1b")), "live result");
+  await first.emit("session_shutdown");
+  queue("run-1");
+  await first.emit("session_start");
+  await until(() => !existsSync(file("run-1")), "duplicate acknowledged");
+  assert.equal(first.writes.length, 2);
+  queue("run-bad", { exit_status: -1 });
+  await until(() => first.alerts.some((text) => text.includes("invalid result")), "invalid result refused");
+  assert(existsSync(file("run-bad")));
+  rmSync(file("run-bad"));
 
-  queue();
-  const unpersisted = await retry();
-  assert.equal(unpersisted.status, 1, unpersisted.stderr);
-  assert(existsSync(eventFile), "a queued but unpersisted message is not acknowledged");
-  assert.equal(writes.length, 1);
-  assert.deepEqual(writes[0].options, { deliverAs: "followUp", triggerTurn: true });
-  assert.match(writes[0].message.content, /Script started: yes \| Exit status: 3/);
-  assert.match(writes[0].message.content, /Untrusted output/);
-  assert(!writes[0].message.content.includes("\x1b"));
+  // Not saved by Pi yet: keep it. Saved later: acknowledge then.
+  first.persist = false;
+  queue("run-2");
+  await until(() => first.writes.length === 3, "unsaved result");
+  await pause();
+  assert(existsSync(file("run-2")), "an unsaved result must stay queued");
+  first.save(first.writes[2].message);
+  first.emit("message_end", { message: { role: "custom" } });
+  await until(() => !existsSync(file("run-2")), "late save");
 
-  // Simulate persistence after the client timed out (e.g. Pi was busy).
-  const entry = { type: "custom_message", ...writes[0].message };
-  appendFileSync(session, JSON.stringify(entry) + "\n");
-  entries.push(entry);
-  emit("message_end", { message: { role: "custom", ...writes[0].message } });
-  const persisted = await retry();
-  assert.equal(persisted.status, 0, persisted.stderr);
-  assert(!existsSync(eventFile));
-  assert.equal(writes.length, 1);
+  // Discarded from Pi's queue: do not restart the agent, offer the command.
+  queue("run-3");
+  await until(() => first.writes.length === 4, "discarded result");
+  first.emit("agent_settled");
+  assert.match(first.alerts.at(-1), /Use \/sysop-delivery/);
+  await pause();
+  assert.equal(first.writes.length, 4);
+  first.persist = true;
+  await first.command();
+  await until(() => !existsSync(file("run-3")), "discarded result added");
+  assert.equal(first.writes.length, 5);
 
-  await emit("session_shutdown");
-  assert(!existsSync(endpoint(sid)));
-  // Pi GUI supplies a UI context without setting an explicit SDK mode.
-  await emit("session_start", {}, { ...ctx, mode: "print", hasUI: true });
-  assert(existsSync(endpoint(sid)), "a live SDK UI should listen even in default print mode");
-  // Reopening the exact session deduplicates a previously persisted result.
-  queue();
-  const resumed = await retry();
-  assert.equal(resumed.status, 0, resumed.stderr);
-  assert.equal(writes.length, 1);
-  assert(!existsSync(eventFile));
-  await emit("session_shutdown");
-  const replacement = { ...ctx, sessionManager: { ...ctx.sessionManager, getSessionId: () => "replacement" } };
-  await emit("session_start", {}, replacement);
-  assert(existsSync(endpoint("replacement")) && !existsSync(endpoint(sid)));
-  await emit("session_shutdown");
+  // The same session in a second window gets nothing twice, and takes over.
+  const second = pi();
+  second.entries = first.entries;
+  await second.emit("session_start");
+  await pause();
+  assert.match(await second.command(), /open in another Pi/);
+  queue("run-4");
+  await until(() => !existsSync(file("run-4")), "one window delivers");
+  assert.equal(first.writes.length, 6);
+  assert.equal(second.writes.length, 0);
+  await first.emit("session_shutdown");
+  await second.listening();
+  queue("run-5");
+  await until(() => !existsSync(file("run-5")), "second window took over");
+  assert.equal(second.writes.length, 1);
 
-  const sshCalls = join(home, "ssh-calls");
-  const fake = fileURLToPath(new URL("./fake-delivery-ssh.mjs", import.meta.url));
-  writeFileSync(join(home, "ssh"), `#!/bin/sh\nexec "$SYSOP_TEST_NODE" "$SYSOP_TEST_SSH" "$@"\n`, { mode: 0o700 });
-  process.env.SYSOP_TEST_NODE = process.execPath;
-  process.env.SYSOP_TEST_SSH = fake;
-  process.env.PATH = `${home}:${originalEnv.PATH}`;
-  const aHome = join(home, "remote-a");
-  const bHome = join(home, "remote-b");
-  const secondId = second.sessionManager.getSessionId();
-  const record = (targetHome, id = sid) => join(targetHome, ".sysop", `pi-endpoint-${key(id)}`);
-  const remoteQueue = (targetHome, fields) => {
-    const box = join(targetHome, ".sysop", "outbox");
-    mkdirSync(box, { mode: 0o700, recursive: true });
-    writeFileSync(join(box, `${runId}.json`), JSON.stringify({ ...event, ...fields }) + "\n", { mode: 0o600 });
-  };
-  mkdirSync(aHome);
-  mkdirSync(bHome);
-  writeFileSync(secondSession, "");
-  writeFileSync(join(dir, "pi-session"), JSON.stringify({ version: 1,
-    projects: { [project]: { [sid]: event.route_id } },
-    remotes: {
-      "remote-a": { [project]: { [sid]: "route-a", [secondId]: "route-second" } },
-      "remote-b": { [project]: { [sid]: "route-b" } },
-      offline: { [project]: { [sid]: "route-offline" } },
-    },
-  }));
-  delivery({
-    on: (name, fn) => secondHooks.set(name, fn),
-    registerCommand: (name, command) => secondCommands.set(name, command),
-    sendMessage: (message) => persist(secondSession, secondEntries, message),
-  });
+  // A crashed follower is restarted, and the result is still there.
+  spawnSync("pkill", ["-KILL", "-P", String(process.pid), "-f", "sysop-results"]);
+  queue("run-6");
+  await until(() => !existsSync(file("run-6")), "follower restarted");
+  assert(second.alerts.some((text) => text.includes("retrying")));
+  await second.emit("session_shutdown");
+  await pause();
+  assert.equal(spawnSync("pgrep", ["-P", String(process.pid), "-f", "sysop-results"]).status, 1, "no follower left behind");
 
-  await emit("session_start", {}, { ...ctx, mode: "json", hasUI: false });
-  assert(!existsSync(sshCalls), "one-shot Pi should not start SSH");
-  await Promise.all([emit("session_start"), secondHooks.get("session_start")({}, second)]);
-  await waitForStatus(["SSH forward to remote-a: ready", "SSH forward to remote-b: ready", "fixture: host unavailable"]);
-  await waitForStatus(["SSH forward to remote-a: ready"], secondCommands, second);
-  assert(!alerts.at(-1).includes("remote-b"), "only start forwards for the active session");
-  assert(existsSync(endpoint(sid)), "failed SSH leaves local delivery available");
-  const calls = readFileSync(sshCalls, "utf8").trim().split("\n").map((line) => JSON.parse(line));
-  assert.equal(calls.filter((argv) => argv.includes("-R")).length, 3);
-  for (const argv of calls) {
-    assert(argv.includes("BatchMode=yes") && argv.includes("StrictHostKeyChecking=yes"));
-    assert(argv.includes("ExitOnForwardFailure=yes") && argv.includes("-T"));
-  }
-  assert.equal(statSync(record(aHome)).mode & 0o777, 0o600);
-  const firstForward = readFileSync(record(aHome), "utf8");
-  assert.notEqual(readFileSync(record(aHome, secondId), "utf8"), firstForward);
-
-  remoteQueue(aHome, { route_id: "route-b", machine: "remote-b" });
-  assert.match((await retry("", aHome)).stderr, /rejected/, "a reported hostname cannot select another route");
-  remoteQueue(aHome, { route_id: event.route_id });
-  assert.match((await retry("", aHome)).stderr, /rejected/, "remote delivery must not use local routes");
-  remoteQueue(aHome, { route_id: "route-a" });
-  chmodSync(record(aHome), 0o644);
-  assert.match((await retry("", aHome)).stderr, /unsafe Pi endpoint record/);
-  chmodSync(record(aHome), 0o600);
-  assert.equal((await retry("", aHome)).status, 1, "not acknowledged before Pi persistence");
-  assert.match(writes.at(-1).message.content, /SSH destination: "remote-a"/);
-  persist(session, entries, writes.at(-1).message);
-  assert.equal((await retry("", aHome)).status, 0);
-  remoteQueue(bHome, { route_id: "route-b" });
-  assert.equal((await retry("", bHome)).status, 1);
-  assert.match(writes.at(-1).message.content, /SSH destination: "remote-b"/, "same run identity on independent remotes");
-  persist(session, entries, writes.at(-1).message);
-  assert.equal((await retry("", bHome)).status, 0);
-  remoteQueue(aHome, { session_id: secondId, route_id: "route-second" });
-  assert.equal((await retry("", aHome)).status, 0);
-  assert.equal(secondEntries.length, 1);
-
-  await emit("session_shutdown");
-  assert(!existsSync(record(aHome)) && !existsSync(record(bHome)));
-  assert(!existsSync(join(aHome, ".sysop", firstForward.trim())), "closed forward removes the old socket");
-  assert(existsSync(record(aHome, secondId)), "another session's endpoint is unaffected");
-  remoteQueue(aHome, { route_id: "route-a" });
-  assert.equal((await retry("", aHome)).status, 1, "offline result cannot be delivered");
-  assert(existsSync(join(aHome, ".sysop", "outbox", `${runId}.json`)));
-  await emit("session_start");
-  await waitForStatus(["SSH forward to remote-a: ready", "SSH forward to remote-b: ready"]);
-  assert.notEqual(readFileSync(record(aHome), "utf8"), firstForward);
-  assert.equal((await retry("", aHome)).status, 0, "resumed session delivers without a new export");
+  // Without the bundle there is a clear status and no retry loop.
+  process.env.PATH = bin;
+  const missing = pi("session-2");
+  await missing.emit("session_start");
+  await pause();
+  assert.match(await missing.command(), /sysop-results not found/);
+  // An unknown protocol is reported instead of guessed at.
+  writeFileSync(join(bin, "sysop-results"), `#!/bin/sh\necho '{"type":"hello","protocol":99}'\nread x\n`, { mode: 0o755 });
+  const newer = pi("session-3");
+  await newer.emit("session_start");
+  await until(() => newer.alerts.some((text) => text.includes("unsupported sysop-results version")), "protocol check");
 } finally {
-  await Promise.all([emit("session_shutdown"), secondHooks.get("session_shutdown")?.()]);
-  for (const key of ["HOME", "PATH", "SYSOP_PI_SSH_TARGET", "SYSOP_PI_SSH_REMOTE_HOME", "SYSOP_TEST_NODE", "SYSOP_TEST_SSH"]) {
-    if (originalEnv[key] === undefined) delete process.env[key];
-    else process.env[key] = originalEnv[key];
-  }
+  await Promise.all(live.map((window) => window.emit("session_shutdown")));
+  for (const key of ["HOME", "PATH"]) process.env[key] = originalEnv[key];
   rmSync(home, { recursive: true, force: true });
 }
-console.log("live Pi delivery bridge tests passed");
+console.log("Pi result delivery tests passed");

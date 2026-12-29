@@ -25,7 +25,7 @@ sources:
 
 # Overview
 
-The **bundle distribution** contains [sysop](sysop.md), `sysop-sudo`,
+The **bundle distribution** contains [sysop](sysop.md), `sysop-sudo`, `sysop-results`,
 `sysop-init`, [kb](kb.md), agent instructions, an empty knowledge bundle and
 the OKF scanner and validator Python tools. It is the remote-ready payload.
 The independent **agent distribution** contains `sysop-delivery` and
@@ -79,7 +79,7 @@ make doctor
 make check
 sudo make install-bundle        # default PREFIX: /usr/local; remote payload
 hash -r
-command -v sysop sysop-sudo sysop-init kb
+command -v sysop sysop-sudo sysop-results sysop-init kb
 ```
 
 All four commands are installed in `/usr/local/bin`. The templates go in

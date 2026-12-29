@@ -1,3 +1,16 @@
+sysop (0.2.13) unstable; urgency=medium
+
+  * Queue every result for the Pi session named in the script, without
+    registration. --no-result keeps a result in the log.
+  * Add sysop-results. The Pi extension follows it while a session is open and
+    removes a result from the outbox only after Pi has saved it, so results
+    also arrive in sessions opened later.
+  * Remove the route registry, delivery sockets, SSH reverse tunnels,
+    --register-pi-route and --deliver-pi-results. Delivery from other hosts
+    is not available in this version.
+
+ -- sysop maintainers <root@localhost>  Mon, 28 Dec 2026 18:54:12 +0100
+
 sysop (0.2.12) unstable; urgency=medium
 
   * sysop-init --update: keep and report write-protected files again instead of

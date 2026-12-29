@@ -10,7 +10,6 @@ import pty
 import select
 import shlex
 import signal
-import socket
 import subprocess as sp
 import sys
 import tempfile
@@ -18,6 +17,7 @@ import threading
 import time
 
 RUNNER = Path(__file__).resolve().parents[1] / "bin/sysop-sudo"
+RESULTS = RUNNER.with_name("sysop-results")
 FIXTURE = Path(__file__).resolve().with_name("sysop-sudo-fixture.py")
 CLI = [sys.executable, str(FIXTURE)]
 
@@ -142,55 +142,22 @@ exec "$2" -c "$runner" "${{@:5}}"
     main.write_text("#!/bin/bash\nSESSION_ID=pi-one\necho UNIQUE-SCRIPT-TEXT\nexit 3\n")
     undo.write_text("#!/bin/bash\nSESSION_ID=other-session\necho ORIGINAL-UNDO\n")
     resolution.write_text("---\ntype: Resolution\nruns: 0\n---\n")
-    routes = home / ".sysop"
-    config = routes / "pi-session"
+    shared = home / ".sysop"
+    events = shared / "outbox"
 
-    def register(script="demo"):
-        return sp.run(CLI + ["--register-pi-route", script], env=env, text=True, capture_output=True)
-
-    # Do not silently configure a route during an apply/undo. In particular,
-    # an existing shared directory must not be used for privileged output.
-    routes.mkdir(mode=0o775)
-    routes.chmod(0o775)
+    # Root output must not land in a directory others can read or redirect.
+    shared.mkdir(mode=0o775)
+    shared.chmod(0o775)
     status, summary = terminal(env, ("demo",), answer=b"\n")
-    assert status and "unavailable (~/.sysop must be private" in summary, summary
-    assert not config.exists() and not calls.exists()
-    result = register()
-    assert result.returncode == 0, result.stderr
-    assert routes.stat().st_mode & 0o777 == 0o700
-    assert config.stat().st_mode & 0o777 == 0o600
-    assert json.loads(config.read_text()) == {"version": 1, "projects": {str(project): {"pi-one": "pi-one"}}}
-    assert git("rev-parse", "HEAD") == head and not calls.exists()
-
-    # A new home gets a private registry too. Re-registration must preserve
-    # existing route IDs and must not overwrite registries it can't trust.
-    config.unlink()
-    routes.rmdir()
+    assert status and "log only (must be a directory only you can access" in summary, summary
+    shared.rmdir()
     other = base / "other-directory"
-    other.mkdir()
-    routes.symlink_to(other, target_is_directory=True)
-    assert register().returncode and not list(other.iterdir())
-    routes.unlink()
-    assert register().returncode == 0
-    config.unlink()
-    target = other / "registry"
-    target.write_text("do not follow this link\n")
-    config.symlink_to(target)
-    assert register().returncode and config.is_symlink() and target.read_text() == "do not follow this link\n"
-    config.unlink()
-    registry = {"version": 1, "projects": {str(project): {"pi-one": "route-123"},
-                                             "/other": {"pi-two": "route-456"}}}
-    config.write_text(json.dumps(registry))
-    config.chmod(0o664)
-    assert register().returncode and json.loads(config.read_text()) == registry
-    config.chmod(0o644)
-    assert register().returncode == 0 and json.loads(config.read_text()) == registry
-    assert config.stat().st_mode & 0o777 == 0o600
-    missing_sid = scripts / "no-session"
-    missing_sid.write_text("#!/bin/bash\nexit 0\n")
-    result = register(missing_sid.name)
-    assert result.returncode and "no literal SESSION_ID" in result.stderr
-    missing_sid.unlink()
+    other.mkdir(mode=0o700)
+    shared.symlink_to(other, target_is_directory=True)
+    status, summary = terminal(env, ("demo",), answer=b"\n")
+    assert status and "Result to:  log only (must be" in summary and not list(other.iterdir()), summary
+    shared.unlink()
+    assert not calls.exists()
     listed = sp.check_output(CLI + ["--list"], env=env, text=True)
     assert "demo  [undo: demo.undo]" in listed, listed
     no_tty = sp.run(CLI + ["demo"], input="yes\n", env=env, text=True, capture_output=True)
@@ -199,7 +166,7 @@ exec "$2" -c "$runner" "${{@:5}}"
     assert status and "privilege gain is disabled" in summary and "[y/N]" not in summary, summary
     assert git("rev-parse", "HEAD") == head and not calls.exists()
     status, summary = terminal(env, answer=b"\n")
-    assert status and "declined" in summary and "Pi route:   available" in summary, summary
+    assert status and "declined" in summary and "Result to:  Pi session pi-one (not open here; waits until it is)" in summary, summary
     assert "Run count:  0" in summary and "UNIQUE-SCRIPT-TEXT" not in summary, summary
     assert git("rev-parse", "HEAD") == head and not git("diff", "--cached", "--name-only")
     assert "runs: 0" in resolution.read_text() and not calls.exists()
@@ -215,9 +182,8 @@ exec "$2" -c "$runner" "${{@:5}}"
     assert "Machine:" in summary and "Script:     demo" in summary and "Run count:  0" in summary, summary
     assert calls.read_text() == "-k -n\n" and "runs: 1" in resolution.read_text()
     assert git("diff", "--cached", "--name-only") == "unrelated\n"
-    events = routes / "outbox"
     event = json.loads(next(events.glob("*.json")).read_text())
-    assert event["session_id"] == "pi-one" and event["route_id"] == "route-123"
+    assert event["version"] == 2 and event["session_id"] == "pi-one"
     assert event["started"] and event["exit_status"] == 3 and event["run_count"] == 1, event
     assert "UNIQUE-SCRIPT-TEXT" in event["output"] and "NOT-THE-PINNED-SCRIPT" not in event["output"], event
     undo.write_text("#!/bin/bash\necho NOT-THE-APPLIED-UNDO\n")
@@ -226,43 +192,88 @@ exec "$2" -c "$runner" "${{@:5}}"
     event = next(e for p in events.glob("*.json") if (e := json.loads(p.read_text()))["action"] == "undo")
     assert event["session_id"] == "pi-one" and "ORIGINAL-UNDO" in event["output"], event
     assert "NOT-THE-APPLIED-UNDO" not in event["output"] and "runs: 1" in resolution.read_text()
-    # The runner attempts delivery after queueing, even for sudo setup failure.
-    # A persistence acknowledgement removes only that particular event.
-    seen = []
-    with socket.socket(socket.AF_UNIX) as receiver:
-        receiver.bind(str(routes / "forward.sock"))
-        receiver.listen()
-        receiver.settimeout(3)
+    assert events.stat().st_mode & 0o777 == 0o700
+    assert all(path.stat().st_mode & 0o777 == 0o600 for path in events.iterdir())
 
-        def acknowledge():
-            with receiver.accept()[0] as conn, conn.makefile("rb") as stream:
-                delivered = json.load(stream)
-                seen.append(delivered)
-                assert (events / (delivered["run_id"] + ".json")).exists()
-                conn.sendall(json.dumps({"status": "persisted", "run_id": delivered["run_id"]}).encode() + b"\n")
+    # A follower gets exactly its own session's results, including those that
+    # were waiting, and only an acknowledgement removes one.
+    foreign = json.loads(next(events.glob("*.json")).read_text()) | {"run_id": "foreign", "session_id": "pi-two"}
+    (events / "foreign.json").write_text(json.dumps(foreign))
+    (events / "foreign.json").chmod(0o600)
+    (events / "broken.json").write_text("{")
+    (events / "broken.json").chmod(0o600)
 
-        worker = threading.Thread(target=acknowledge)
-        try:
-            status, summary = terminal(dict(env, DENY_SUDO="1", SYSOP_PI_DELIVERY_SOCKET="forward.sock"),
-                                       ("demo",), before=worker.start)
-        finally:
-            if worker.ident is not None:
-                worker.join()
-    assert status == 1 and "result delivered to Pi" in summary, summary
-    assert len(seen) == 1 and not seen[0]["started"] and seen[0]["exit_status"] == 1, seen
-    assert len(list(events.glob("*.json"))) == 2
-    config.unlink()
-    status, summary = terminal(dict(env, DENY_SUDO="1"), ("demo",))
-    assert status and "unavailable (missing ~/.sysop/pi-session)" in summary and "no run counted" in summary, summary
-    assert "runs: 1" in resolution.read_text() and len(list(events.glob("*.json"))) == 2
-    assert len((state / "applied.tsv").read_text().splitlines()) == 2
-    malformed = '{"version":1,"version":1,"projects":{}}'
-    config.write_text(malformed)
-    config.chmod(0o600)
-    assert register().returncode and config.read_text() == malformed
+    def follow(session="pi-one"):
+        return sp.Popen([str(RESULTS), "--follow", session], env=env, bufsize=0,  # select() must see every line
+                        stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
+
+    def receive(client, kind):
+        assert select.select([client.stdout], [], [], 10)[0], f"no {kind}"
+        message = json.loads(client.stdout.readline())
+        assert message["type"] == kind, message
+        return message
+
+    def ack(client, run):
+        client.stdin.write(json.dumps({"ack": run}).encode() + b"\n")
+
+    def wait_for(condition):
+        deadline = time.monotonic() + 10
+        while not condition():
+            assert time.monotonic() < deadline, "timed out"
+            time.sleep(0.05)
+
+    listed = sp.check_output([str(RESULTS), "--list"], env=env, text=True, stderr=sp.DEVNULL)
+    assert len(listed.splitlines()) == 3 and "session pi-two" in listed, listed
+    first = follow()
+    assert receive(first, "hello")["protocol"] == 1
+    receive(first, "listening")
+    waiting = [receive(first, "result")["event"] for _ in range(2)]
+    assert [event["action"] for event in waiting] == ["apply", "undo"], waiting
+    ack(first, waiting[0]["run_id"])
+    ack(first, "foreign")
+    ack(first, "../../escape")
+    wait_for(lambda: not (events / (waiting[0]["run_id"] + ".json")).exists())
+    assert (events / "foreign.json").exists() and (events / (waiting[1]["run_id"] + ".json")).exists()
+
+    # A second window waits. When the first is killed it takes over and gets
+    # the result that was never acknowledged.
+    second = follow()
+    receive(second, "hello")
+    receive(second, "waiting")
+    first.kill()
+    first.communicate()
+    receive(second, "listening")
+    assert receive(second, "result")["event"] == waiting[1]
+    ack(second, waiting[1]["run_id"])
+
+    # A live session gets the result while the operator watches, also when
+    # sudo was refused.
+    def answer():
+        delivered.append(receive(second, "result")["event"])
+        ack(second, delivered[-1]["run_id"])
+
+    delivered = []
+    worker = threading.Thread(target=answer)
+    status, summary = terminal(dict(env, DENY_SUDO="1"), ("demo",), before=worker.start)
+    worker.join()
+    assert status == 1 and "no run counted" in summary, summary
+    assert "Pi session pi-one (listening)" in summary and "result delivered to Pi session pi-one" in summary, summary
+    assert not delivered[0]["started"] and delivered[0]["exit_status"] == 1, delivered
+    second.stdin.close()
+    assert second.wait(10) == 0, "closing stdin ends the follower"
+    second.stdout.close()
+    second.stderr.close()
+    assert sorted(path.name for path in events.iterdir()) == ["broken.json", "foreign.json"]
+    assert "runs: 1" in resolution.read_text() and len((state / "applied.tsv").read_text().splitlines()) == 2
+
+    # The operator can keep a result local. Uncollected ones expire.
+    os.utime(events / "foreign.json", (0, 0))
+    status, summary = terminal(env, ("demo", "--no-result"))
+    assert status == 0 and "Result to:  log only (--no-result)" in summary and "queued" not in summary, summary
+    assert "runs: 2" in resolution.read_text() and (events / "foreign.json").exists()
     status, summary = terminal(env, ("demo",))
-    assert status == 0 and "unavailable (invalid JSON" in summary and "local log" in summary, summary
-    assert "runs: 2" in resolution.read_text() and len(list(events.glob("*.json"))) == 2
+    assert status == 0 and "result queued for Pi session pi-one" in summary, summary
+    assert not (events / "foreign.json").exists() and len(list(events.glob("2*.json"))) == 1
     with (state / "sudo.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         status, summary = terminal(env, ("demo",))
@@ -273,6 +284,7 @@ exec "$2" -c "$runner" "${{@:5}}"
     source = RUNNER.read_text()
     assert source.startswith("#!/usr/bin/python3 -I\n")
     assert '\nSUDO = "/usr/bin/sudo"\n' in source and '\nETC = "/etc"\n' in source
+    assert RESULTS.read_text().startswith("#!/usr/bin/python3 -I\n") and "sudo\"" not in RESULTS.read_text()
     assert "SUDO_BIN" not in source and "SYSOP_ETC_DIR" not in source
     planted = base / "planted"
     planted.mkdir()
@@ -338,6 +350,8 @@ exec "$2" -c "$runner" "${{@:5}}"
     assert result.returncode == 0 and not pending.exists(), result.stderr
     assert len(rows()) == before + 1 and rows()[-1][2] == "killed" and rows()[-1][7] == "undoable"
     assert "runs: 1" in (resolution.parent / "killed.md").read_text()
+    lost = [event for path in events.glob("2*.json") if (event := json.loads(path.read_text()))["script"] == "killed"]
+    assert len(lost) == 1 and lost[0]["exit_status"] == int(rows()[-1][5]) and lost[0]["run_count"] == 1, lost
     assert "no interrupted run" in record().stderr and len(rows()) == before + 1
     status, summary = dialog(env, ("--undo",), (PROMPT, b"y\n"))
     assert status == 0 and "killed.undo" in summary, summary

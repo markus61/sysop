@@ -1,0 +1,170 @@
+#!/usr/bin/python3 -I
+"""Hand queued sysop-sudo results on this host to the Pi session that wants them.
+
+Never runs a script or sudo. "--follow SESSION" is the transport used by the
+sysop-delivery extension: it prints one JSON object per line and keeps running
+until stdin closes.
+
+  out: {"type": "hello", "protocol": 1}
+  out: {"type": "listening"}               this client gets the results
+  out: {"type": "waiting"}                 another client follows this session
+  out: {"type": "result", "event": {...}}
+  in:  {"ack": "<run id>"}                 Pi saved it; remove it from the outbox
+"""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import select
+import stat
+import sys
+import time
+
+ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,254}\Z")
+LIMIT = 131072
+POLL = 0.5
+
+
+class ResultError(Exception):
+    pass
+
+
+def private_dir(path):
+    path.mkdir(mode=0o700, exist_ok=True)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ResultError(f"must be a directory only you can access: {path} (try chmod 700)")
+
+
+def load(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ResultError("not a private regular file")
+        data = file.read(LIMIT + 1)
+    if len(data) > LIMIT:
+        raise ResultError("too large")
+    try:
+        event = json.loads(data)
+        if not ID.fullmatch(event["session_id"]) or path.name != event["run_id"] + ".json":
+            raise ValueError
+    except (ValueError, KeyError, TypeError, RecursionError) as exc:
+        raise ResultError("not a valid result") from exc
+    return event
+
+
+class Outbox:
+    def __init__(self):
+        self.home = Path.home() / ".sysop"
+        self.path = self.home / "outbox"
+        private_dir(self.home)
+        private_dir(self.path)
+        self.known = {}
+
+    def new(self):
+        """Results not returned before. A result file never changes."""
+        names = {path.name: path for path in self.path.glob("*.json")}
+        self.known = {name: None for name in self.known if name in names}
+        for name in sorted(names.keys() - self.known.keys()):
+            try:
+                event = load(names[name])
+            except FileNotFoundError:
+                continue
+            except (OSError, ResultError) as exc:
+                print(f"sysop-results: skipping {name!r}: {exc}", file=sys.stderr, flush=True)
+                event = None
+            self.known[name] = None
+            if event:
+                yield event
+
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+def follow(session):
+    outbox = Outbox()
+    # One byte per session in a single lock file. The kernel drops the lock
+    # when this process ends, so a crash leaves nothing to clean up. sysop-sudo
+    # tests the same byte to tell the operator whether Pi is listening.
+    offset = int(hashlib.sha256(session.encode("ascii")).hexdigest()[:8], 16)
+    lock = os.fdopen(os.open(outbox.home / "followers", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+b")
+    send({"type": "hello", "protocol": 1})
+    locked = told = False
+    sent = set()
+    buffer = b""
+    while True:
+        if not locked:
+            try:
+                fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, offset)
+                locked = True
+                send({"type": "listening"})
+            except (BlockingIOError, PermissionError):
+                if not told:
+                    send({"type": "waiting"})
+                    told = True
+        if locked:
+            for event in outbox.new():
+                if event["session_id"] == session:
+                    sent.add(event["run_id"])
+                    send({"type": "result", "event": event})
+        if not select.select([0], [], [], POLL)[0]:
+            continue
+        chunk = os.read(0, 65536)
+        if not chunk:
+            return 0
+        *lines, buffer = (buffer + chunk).split(b"\n")
+        if len(buffer) > LIMIT:
+            raise ResultError("request too long")
+        for line in lines:
+            try:
+                run = json.loads(line)["ack"]
+            except (ValueError, KeyError, TypeError, RecursionError) as exc:
+                raise ResultError("invalid request") from exc
+            # Only what this client received can be removed.
+            if isinstance(run, str) and run in sent:
+                sent.discard(run)
+                (outbox.path / (run + ".json")).unlink(missing_ok=True)
+
+
+def show():
+    events = list(Outbox().new())
+    for event in events:
+        age = int((time.time() - (Path.home() / ".sysop/outbox" / (event["run_id"] + ".json")).stat().st_mtime) / 60)
+        print(f"{event['run_id']}  {event.get('action')!s} {event.get('script')!r}  "
+              f"exit {event.get('exit_status')!s}  session {event['session_id']}  {age} min old")
+    if not events:
+        print("no results waiting")
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--list", action="store_true", help="list results no Pi session has collected yet")
+    mode.add_argument("--follow", metavar="SESSION", help="stream results for one Pi session (used by Pi)")
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        if args.list:
+            return show()
+        if not ID.fullmatch(args.follow):
+            raise ResultError("invalid session ID")
+        return follow(args.follow)
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        return 1
+    except (OSError, ResultError) as exc:
+        print(f"sysop-results: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

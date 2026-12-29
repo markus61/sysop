@@ -4,7 +4,7 @@ A helper package for administering a Debian-based machine with an AI agent
 ([Pi](https://pi.dev)). It targets any Debian derivative (Debian,
 Ubuntu, Mint, Raspberry Pi OS, ...) that has `bash`, `git`, `jq`, `make` and
 `dpkg`. The **bundle distribution** includes the OKF scanner and validator
-Python tools, templates, `sysop`, `sysop-init`, `sysop-sudo` and `kb`: everything
+Python tools, templates, `sysop`, `sysop-init`, `sysop-sudo`, `sysop-results` and `kb`: everything
 needed on a remote apart from OS dependencies. The **agent distribution**
 contains `sysop-delivery` and a per-user installer that checks for Pi and
 installs or updates the extension. Pi itself is installed separately; it is
@@ -24,6 +24,8 @@ It gives every machine the same workflow:
   (`--answer`), and never runs privileged commands.
 - **`sysop-sudo`**, a standalone Python runner with terminal confirmation,
   sudo, undo, a ledger, and logs on the execution host. It does not need Pi.
+- **`sysop-results`**, which hands the queued results to the Pi session that
+  prepared the script. It never runs scripts or sudo.
 
 The package holds only what is the same on every machine. It contains no
 findings, no resolutions and no scripts: those come from the machine they
@@ -116,6 +118,7 @@ payloads can coexist and be removed independently.
 |------|---------|
 | `bin/sysop` | The wrapper. Settings by environment: `SYSOP_PATH` (or `--sysop-path`), `OKF_BUNDLE`, `SYSOP_STATE_DIR`, `SYSOP_SCRIPTS_DIR`, `PI_BIN`. |
 | `bin/sysop-sudo` | Target-side runner. Shares the project and state settings above; always uses `/usr/bin/sudo` and `/etc`; tests replace them in-process. |
+| `bin/sysop-results` | Streams queued results to one Pi session and removes them once Pi has saved them; `--list` shows waiting ones. |
 | `bin/sysop-init` | Creates and updates a project (`--update`, `--no-register`, `--no-git`). |
 | `bin/kb` | The bundle reader and checker, installed system-wide next to `sysop`. |
 | `share/sysop/project/` | `AGENTS.md`, `INIT.md`, `Makefile`, the pre-commit hook, `scripts/README.md`. |
@@ -144,7 +147,7 @@ ssh -t server-01 'sysop-sudo --sysop-path "$HOME/src/localhost" fix-network.sh'
 ```
 
 Apply and undo show the machine, action, script name and SHA-256, undo status,
-files to commit, current apply count, and route availability. Enter `d` to show
+files to commit, current apply count, and where the result goes. Enter `d` to show
 the pinned script and changes. Confirm with `y` or `yes`; the default is no,
 and input typed before the prompt is discarded. Sudo asks for
 authentication on every run (`sudo -k`) unless its policy says `NOPASSWD`; a
@@ -165,138 +168,48 @@ root run to end and records it. If the runner itself was killed, apply and undo
 stop until you have checked the log and run
 `sysop-sudo --sysop-path <project> --record-interrupted` (no sudo, no script run).
 
-### Pi result route (target-side interface)
+### Results in Pi
 
-To set up result queueing, run this once for the script's session as your
-normal user on the execution host, with the same project path as the apply:
+If the script has a literal `SESSION_ID`, the runner queues the result for that
+Pi session in `~/.sysop/outbox/` on the execution host. There is nothing to
+register. The prompt says where the result goes:
+
+```text
+Result to:  Pi session 01a2bdb9-... (listening)
+Result to:  Pi session 01a2bdb9-... (not open here; waits until it is)
+Result to:  log only (--no-result)
+```
+
+The result has the action, exit status, run count, log path and the last 12,000
+bytes of output. **It becomes model context**, so a script must not print
+secrets. Use `--no-result` to keep one in the log. Undo uses the session of the
+original apply. Results nobody collects are removed after 30 days, when a later
+run queues one; the log stays.
+
+To receive results, enable the extension once as your Pi user, without sudo:
 
 ```sh
-sysop-sudo --sysop-path /srv/machine-project --register-pi-route fix-network.sh
+make agent                       # from checkout or agent tarball
+sysop-agent-install              # or after installing sysop-agent
 ```
 
-This does not run the script or invoke sudo. It creates or tightens `~/.sysop`
-to mode `0700` and writes the user-owned `~/.sysop/pi-session` registry with
-mode `0600`. Only those two paths are changed. It uses the script's literal
-`SESSION_ID` as the default route ID and preserves existing entries. Symlinks,
-malformed registries, and registries writable by other users are refused.
-Package installation does not touch home directories.
+It copies the extension to `~/.pi/agent/extensions/`, replacing an older copy
+or symlink. Use `/reload` in a running session. While a session is open in the
+Pi TUI, Pi GUI or RPC, the extension follows
+`sysop-results --follow <session-id>`. Pi adds the result to the session and
+starts a turn, or queues a follow-up if it is busy. The result leaves the outbox
+only after Pi has saved it, so closing or killing Pi loses nothing: it arrives
+when the session is opened again. If the session is open twice, one window
+receives the results and the other takes over when it closes.
 
-At apply time, `sysop-sudo` looks up the literal `SESSION_ID` in the pinned
-script under the canonical project path. A version-1 registry looks like this:
+`/sysop-delivery` in Pi shows the status and adds results that were discarded
+because you cleared Pi's queue. `sysop-results --list` shows what is waiting.
+One-shot `sysop` runs do not receive results.
 
-```json
-{"version":1,"projects":{"/srv/machine-project":{"pi-session-id":"route-id"}}}
-```
-
-A matching route is **available** even if Pi is offline. The runner atomically
-queues one private `~/.sysop/outbox/<run-id>.json` event with the session and
-route IDs, exit status, target log path, and an output excerpt. For undo it
-uses the original apply's session. Without a valid route the result stays in
-the target log.
-
-### Deliver results into a running Pi session (opt-in)
-
-Load `share/sysop/pi/sysop-delivery.ts` from this checkout with `pi -e`, or
-use the agent distribution's installer and reload the live session:
-
-```sh
-make agent                       # from checkout or agent tarball, without sudo
-# Or after installing sysop-agent:
-sysop-agent-install              # without sudo; checks Pi and copies/updates delivery
-```
-
-The agent payload lives at `$PREFIX/share/sysop-agent/pi/sysop-delivery.ts`
-(`/usr/share/sysop-agent/pi/sysop-delivery.ts` for Debian). The bundle
-distribution contains no extension. Payload installation alone does not enable
-it; the user installer does. In a running Pi session, use `/reload` where
-supported. Updates replace the user's extension copy, including older symlinks,
-without overwriting the symlink target.
-
-Keep the creating session open in Pi (TUI, Pi GUI, or RPC). The extension does not open
-a listener in the one-shot `sysop` wrapper. After `sysop-sudo` queues the result,
-it attempts to send it over a private Unix socket to that exact session. Pi
-stores it as a custom message and starts a turn, or queues a follow-up if it is
-busy. Output enters model context; use delivery only for trusted targets and
-logs suitable for your model provider. Acknowledgement means Pi saved the
-message, not that it finished responding.
-
-If Pi has not confirmed persistence, the event remains in the outbox. Retry
-from the target as the same user, without sudo or a script rerun:
-
-```sh
-sysop-sudo --deliver-pi-results
-```
-
-`/sysop-delivery` in Pi shows the socket path. If Pi crashed and left the
-socket behind, remove it only after confirming no live Pi is using that path,
-then reload the session.
-
-#### Over SSH
-
-On the target, register the script's route as shown above. On the Pi
-workstation, add that route under `remotes` in the private
-`~/.sysop/pi-session` registry (file mode `0600`, directory mode `0700`). Keep
-existing local routes under `projects`. Key each remote by the destination
-you would use with `ssh <machine>` (a host alias or `user@host`), then by the
-**target's** canonical project path and the Pi session ID. The value is the
-route ID registered on that target:
-
-```json
-{
-  "version": 1,
-  "projects": {},
-  "remotes": {
-    "server-01": {
-      "/srv/machine-project": {"session-a": "session-a", "session-b": "session-b"}
-    },
-    "server-02": {
-      "/srv/machine-project": {"session-a": "session-a"}
-    }
-  }
-}
-```
-
-Here `session-a` opens a backchannel to both servers, while `session-b` opens
-its own backchannel to `server-01`. The SSH host key must already be trusted,
-authentication must work without prompts, and the server must allow OpenSSH
-remote Unix-socket forwarding. Use the same SSH account for delivery as for
-route registration. Use one alias per remote account for a given Pi session.
-Use the updated `sysop-sudo` on each target so it can discover the socket.
-
-With the extension enabled, start, resume, or `/reload` the live session.
-It discovers each target's home over SSH and opens the configured forwards
-in the background. The target's `sysop-sudo` finds the socket by session ID;
-no remote shell export is required. `/sysop-delivery` shows each destination's
-status. Closing Pi closes its forwards. If a forward fails, local delivery
-and other forwards remain available. Reload the session after fixing the
-problem, and retry queued results on the target with
-`sysop-sudo --deliver-pi-results`. One-shot `sysop` runs do not start a
-listener or SSH tunnel.
-
-#### Manual forwarding (legacy)
-
-For a manual forward, register the route on the target and mirror the entry
-under `projects` (not `remotes`) in the workstation registry. Use absolute
-paths and get `<local-pi-socket>` from `/sysop-delivery`:
-
-```sh
-ssh -t -o ExitOnForwardFailure=yes \
-    -R '<remote-home>/.sysop/forward.sock:<local-pi-socket>' server-01
-```
-
-In that SSH shell, point the client at the forwarded socket basename:
-
-```sh
-export SYSOP_PI_DELIVERY_SOCKET=forward.sock
-sysop-sudo --sysop-path /srv/machine-project fix-network.sh
-# Or retry an already-queued event through the same tunnel:
-sysop-sudo --deliver-pi-results
-```
-
-Keep the tunnel open during delivery. The older `SYSOP_PI_SSH_TARGET` and
-`SYSOP_PI_SSH_REMOTE_HOME` settings still open a legacy single forward and
-require the same socket export. Forward only to a trusted SSH account; that
-account can submit results for explicitly registered routes.
+Delivery currently works on the machine that runs Pi. For a script run on
+another host, give the agent the log path or a summary. The SSH tunnels, route
+registry (`~/.sysop/pi-session`), sockets and the options `--register-pi-route`
+and `--deliver-pi-results` of 0.2.12 and earlier are gone.
 
 ## Pi usage
 

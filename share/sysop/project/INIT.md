@@ -267,7 +267,7 @@ privileges") and `bundle/agents/sysop.md` describe:
 
 Hand over with the rules of the agent file you are running under (for `sysop`:
 `Needs root: sysop-sudo <script-name>`). Prepare its script concept in `bundle/resolutions/`
-with the script (`runs: 0`; `sysop-sudo` counts started applies). When the operator or a connector provides the logged result,
+with the script (`runs: 0`; `sysop-sudo` counts started applies). When the result arrives in the session or the operator provides it,
 read it and add the facts to the inventories. Do not wait for root
 before writing the rest: finish steps 3 and 4 first, mark the gaps as
 `not checked (needs root)`, and fill them in afterwards.

@@ -58,9 +58,9 @@ reviews the script and confirms in a terminal on that host. Never run the
 runner or a privilege command yourself. Do not stop at "requires root" or
 ask whether to prepare it.[^wrapper][^runner]
 
-The runner logs the result on the target and queues it only if a route is
-configured. It does not resume Pi by itself. Wait for the user or a connector
-to provide the result before claiming that anything ran.[^runner]
+The runner logs the result on the target and queues it for the session named in
+the script. A one-shot `sysop` run does not receive it. Wait for the user or a
+delivered result before claiming that anything ran.[^runner]
 The wrapper appends this workflow on every run, including resumed sessions,
 and excludes the `ask_user` tool. Only genuine ambiguities that prevent safe
 preparation need a plain-text `Needs answer:` question.[^wrapper]

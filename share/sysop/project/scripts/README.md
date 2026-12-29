@@ -13,5 +13,5 @@ script is documented by a `type: Resolution` concept in the bundle under
 - Review the script separately, then run `sysop-sudo <script-name>` as your
   normal user in a terminal on the target and confirm there. The runner
   commits and executes the pinned snapshot through `sudo`, counts applies in
-  the resolution, and keeps a local log. If a Pi session route is configured,
-  it also queues a result in the target outbox.
+  the resolution, and keeps a local log. It also queues the
+  result for the Pi session in `SESSION_ID`, unless you use `--no-result`.

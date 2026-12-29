@@ -12,6 +12,9 @@ sources:
   - id: runner
     resource: file://@SYSOP_BIN@-sudo
     title: sysop-sudo
+  - id: results
+    resource: file://@SYSOP_BIN@-results
+    title: sysop-results
   - id: delivery
     resource: file:share/sysop/pi/sysop-delivery.ts
     title: Pi result delivery extension
@@ -71,6 +74,8 @@ The overrides also support fixture repositories and test stubs.
 | `sysop-sudo --record-interrupted` | Records a root run whose result was lost, after you checked its log. Does not run a script or sudo. |
 | `sysop-sudo --list` | Lists scripts with undo or read-only status; no terminal required. |
 | `sysop-sudo --non-interactive <script>` | Still requires terminal confirmation; uses `sudo -n` afterward, which needs a `NOPASSWD` policy. |
+| `sysop-sudo --no-result <script>` | Keeps the result in the log; does not queue it for Pi. |
+| `sysop-results --list` | Lists results no Pi session has collected yet. |
 | `sysop --session-id ID "<prompt>"` | Uses an exact Pi session ID, creating the session if absent. |
 | `sysop --fork ID "<prompt>"` | Forks an existing Pi session. |
 | `sysop --help`, `sysop --version` | Wrapper metadata; does not require Pi or a project. |
@@ -102,8 +107,7 @@ Replace `fix-network.sh` with the basename in the handoff.
    snapshot. Other pending scripts are listed as not included, unless the
    script mentions them by name; then it refuses too.
 2. The prompt shows the executing machine, action, script name, SHA-256, undo
-   status, files to commit, current apply count, and whether a Pi route is
-   configured. Enter `d` to show the pinned script and changes, with control
+   status, files to commit, current apply count, and where the result goes. Enter `d` to show the pinned script and changes, with control
    characters escaped. Input typed before the prompt is discarded.
    Only `y` or `yes` confirms. Declining does not stage, commit, or run anything.
 3. The runner commits the pinned changes as the caller, then uses `sudo`.
@@ -130,37 +134,21 @@ Check the run log, then use `sysop-sudo --record-interrupted` with the same
 project and state settings. It refuses while the root run is active, and records
 status 130 if the log has none. The run can then be undone as usual.[^runner]
 
-On the execution host, register the result route as your normal user before
-applying the script. Use the same project path for registration and apply:[^runner]
+The runner queues the result for the Pi session named by the script's literal
+`SESSION_ID` in `~/.sysop/outbox/` (private to the user). There is nothing to
+register. Undo uses the original apply's session. The result has the action,
+commit, exit status, log path and the last 12,000 bytes of output, which become
+model context; `--no-result` keeps them in the log.[^runner]
 
-```sh
-sysop-sudo --sysop-path /srv/machine-project --register-pi-route fix-network.sh
-```
+While the session is open in the Pi TUI, Pi GUI or RPC with the
+`sysop-delivery.ts` extension, `sysop-results --follow` hands it the result. Pi
+adds it to the session and starts a turn. It leaves the outbox only after Pi has
+saved it, so a closed session receives it when it is opened again. Uncollected
+results are removed after 30 days, when a later run queues one.
+`/sysop-delivery` in Pi shows the status.[^results][^delivery]
 
-Registration does not run the script or invoke sudo. It creates or tightens
-`~/.sysop` to mode `0700` and writes the user-owned registry
-`~/.sysop/pi-session` with mode `0600`. The key is the script's literal
-`SESSION_ID` under the canonical project path. The default route ID is the
-session ID; existing entries are preserved. Registration refuses symlinks,
-malformed registries, and registries writable by other users.[^runner]
-
-Example version-1 registry:
-
-```json
-{"version":1,"projects":{"/srv/machine-project":{"pi-session-id":"route-id"}}}
-```
-
-A valid route queues an event in `~/.sysop/outbox/` with the unique run ID,
-session and route IDs, action, commit, exit status, target log path and a
-bounded excerpt. Undo uses the original apply's session. A missing route does
-not block the run and its result stays in the target log. A configured route
-does not mean Pi is online. If a live Pi TUI or RPC session has the opt-in
-`sysop-delivery.ts` extension loaded, the runner attempts to send the result to
-it over a user-private socket. The extension adds it to the transcript and
-model context. Use SSH Unix-socket forwarding for remote targets. Only forward
-results from trusted targets and logs suitable for the model provider. A
-result stays in the outbox until Pi confirms persistence; retry with
-`sysop-sudo --deliver-pi-results` without rerunning the script.[^runner][^delivery]
+Delivery works on the machine that runs Pi, not yet from other hosts. One-shot
+`sysop` runs do not receive results.[^delivery]
 
 If nothing delivers the result to your session, give the agent the target log
 path (if accessible) or a redacted summary with the exit status. To continue the
@@ -188,5 +176,6 @@ undo completed runs.[^script][^runner]
 [Agent sysop](../agents/sysop.md), [localhost](../localhost.md)
 
 [^script]: The sysop wrapper's Pi event processing, handoff policy, and caller-owned session state.
-[^runner]: The sysop-sudo terminal prompt, Git snapshot, sudo invocation, ledger, outbox and delivery client implementation.
-[^delivery]: The Pi extension in `share/sysop/pi/sysop-delivery.ts`, which receives results and injects them into the live session.
+[^runner]: The sysop-sudo terminal prompt, Git snapshot, sudo invocation, ledger and outbox implementation.
+[^results]: The sysop-results follower that streams queued results and removes acknowledged ones.
+[^delivery]: The Pi extension in `share/sysop/pi/sysop-delivery.ts`, which follows the outbox and adds results to the live session.

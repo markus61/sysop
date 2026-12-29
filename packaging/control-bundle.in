@@ -10,7 +10,7 @@ Conflicts: sysop
 Replaces: sysop
 Maintainer: sysop maintainers <root@localhost>
 Description: remote-ready system administration tools and OKF bundle templates
- Includes sysop, sysop-init, sysop-sudo, kb, project and bundle templates,
+ Includes sysop, sysop-init, sysop-sudo, sysop-results, kb, templates,
  and the okf-consume scanner and okf-generate validator Python scripts.
  Root execution and bundle tooling do not require Pi or model credentials.
  Install Pi separately only if running the sysop agent wrapper on this host.
