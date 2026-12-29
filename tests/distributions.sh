@@ -80,6 +80,9 @@ if command -v dpkg-deb >/dev/null; then
     test ! -e "$tmp/deb-bundle/usr/bin/sysop"
     test ! -e "$tmp/deb-agent/usr/bin/sysop-sudo"
     test -r "$tmp/deb-agent/usr/share/sysop-agent/pi/sysop-delivery.ts"
+    # The agent package can set up other hosts with the matching version.
+    cmp "$root/dist/sysop-bundle_${version}_all.deb" "$tmp/deb-agent/usr/share/sysop-agent/sysop-bundle_${version}_all.deb"
+    python3 "$root/tests/sysop-remote.py" | sed 's/^/  ok    /'
 fi
 # A project survives install, uninstall and package removal, also at the
 # default location and under other prefixes. Its git history does too.

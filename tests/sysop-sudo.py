@@ -289,6 +289,18 @@ exec "$2" -c "$runner" "${{@:5}}"
     assert sorted(path.name for path in events.iterdir()) == ["broken.json", "foreign.json"]
     assert "runs: 1" in resolution.read_text() and len((state / "applied.tsv").read_text().splitlines()) == 2
 
+    # A connection that died silently frees the session; pings keep it.
+    quiet = sp.Popen([str(RESULTS), "--follow", "pi-idle", "--idle-exit", "2"], env=env, bufsize=0,
+                     stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
+    receive(quiet, "hello")
+    receive(quiet, "listening")
+    for _ in range(4):
+        time.sleep(1)
+        quiet.stdin.write(b'{"ping": true}\n')
+    assert quiet.poll() is None, "pings keep the connection"
+    assert quiet.wait(10) == 1 and b"stopped responding" in quiet.stderr.read()
+    quiet.communicate()
+
     # The operator can keep a result local. Uncollected ones expire.
     os.utime(events / "foreign.json", (0, 0))
     status, summary = terminal(env, ("demo", "--no-result"))

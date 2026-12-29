@@ -9,7 +9,7 @@ DATADIR := $(DESTDIR)$(PREFIX)/share/sysop-package
 AGENTDIR := $(DESTDIR)$(PREFIX)/share/sysop-agent
 # Every machine gets the bundle. Only the workstation that runs Pi needs the agent.
 BUNDLE_BIN := sysop-sudo sysop-results sysop-init kb
-AGENT_BIN := sysop sysop-agent-install
+AGENT_BIN := sysop sysop-remote sysop-agent-install
 SHELLS := bin/sysop bin/sysop-init bin/sysop-agent-install bin/kb share/sysop/project/.githooks/pre-commit tests/run.sh tests/pi-wrapper.sh tests/kb.sh tests/distributions.sh
 
 .PHONY: help check test doctor install install-bundle install-agent agent uninstall uninstall-bundle uninstall-agent dist dist-bundle dist-agent deb deb-bundle deb-agent clean
@@ -69,6 +69,10 @@ install-agent:
 	install -m 755 $(addprefix bin/,$(AGENT_BIN)) $(BINDIR)/
 	rm -rf $(addprefix $(AGENTDIR)/,project bundle pi)
 	cp -a share/sysop-agent/project share/sysop-agent/bundle share/sysop-agent/pi share/sysop/VERSION $(AGENTDIR)/
+	# sysop-remote installs this on other hosts. "make deb" builds it.
+	rm -f $(AGENTDIR)/sysop-bundle_*.deb
+	@deb="dist/sysop-bundle_$(VERSION)_all.deb"; if test -f "$$deb"; then install -m 644 "$$deb" $(AGENTDIR)/; \
+	else echo "note: $$deb not built; sysop-remote install will need --deb (or run make deb first)"; fi
 	@echo 'As your Pi user (without sudo), run "$(PREFIX)/bin/sysop-agent-install" to update Pi and enable/update delivery.'
 
 agent:
@@ -95,6 +99,8 @@ dist-bundle dist-agent:
 	@echo dist/sysop-$(patsubst dist-%,%,$@)-$(VERSION).tar.gz
 
 deb: deb-bundle deb-agent
+# The agent package carries the matching bundle package for other hosts.
+dist-agent deb-agent: deb-bundle
 deb-bundle deb-agent:
 	rm -rf build/$@
 	$(MAKE) --no-print-directory install-$(patsubst deb-%,%,$@) DESTDIR=$(CURDIR)/build/$@ PREFIX=/usr

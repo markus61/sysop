@@ -148,8 +148,11 @@ saved it, so a closed session receives it when it is opened again. Uncollected
 results are removed after 30 days, when a later run queues one.
 `/sysop-delivery` in Pi shows the status.[^results][^delivery]
 
-Delivery works on the machine that runs Pi, not yet from other hosts. One-shot
-`sysop` runs do not receive results.[^delivery]
+In a workspace of `sysop-remote`, the extension follows the outbox of that host
+over SSH instead. The workstation always opens the connection. After an
+interruption it reconnects, and the results have waited on the host. See
+[Install](install.md#set-up-another-host). One-shot `sysop` runs do not receive
+results.[^delivery]
 
 If nothing delivers the result to your session, give the agent the target log
 path (if accessible) or a redacted summary with the exit status. To continue the

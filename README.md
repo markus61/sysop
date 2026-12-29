@@ -8,8 +8,8 @@ Ubuntu, Mint, Raspberry Pi OS, ...). There are two packages:
   `sysop-init`, `kb`, an empty knowledge bundle and the OKF scripts. It needs
   neither Pi nor agent instructions.
 - **`sysop-agent`**, only for the workstation that runs Pi: the `sysop` wrapper,
-  `AGENTS.md`, `INIT.md`, the Pi extension and `sysop-agent-install`, which also
-  keeps Pi at the latest stable release. It requires `sysop-bundle`.
+  `AGENTS.md`, `INIT.md`, the Pi extensions, `sysop-remote` for other hosts and
+  `sysop-agent-install`, which also keeps Pi at the latest stable release. It requires `sysop-bundle`.
 
 It gives every machine the same workflow:
 
@@ -128,6 +128,7 @@ that payload but leaves the user's extension copy intact.
 | `share/sysop/bundle/` | Skeleton bundle: router, stub `localhost.md`, empty indexes for users, findings and resolutions, and the `kb` page. |
 | `share/sysop/VERSION` | Package version. |
 | `tests/run.sh`, `tests/kb.sh`, `tests/pi-wrapper.sh` | Smoke, filesystem/scanner and Pi integration tests (`make test`) using temporary state and mock agents and checks that agent runs never switch accounts. |
+| `bin/sysop-remote` | Creates Pi workspaces for other hosts, installs `sysop-bundle` there and checks them. |
 | `bin/sysop-agent-install` | Updates Pi and installs/updates delivery for the calling user. |
 | `share/sysop/okf/` | Vendored scanner, validator and Apache-2.0 license. |
 | `packaging/control-{bundle,agent}.in` | Independent Debian package definitions. |
@@ -209,10 +210,19 @@ receives the results and the other takes over when it closes.
 because you cleared Pi's queue. `sysop-results --list` shows what is waiting.
 One-shot `sysop` runs do not receive results.
 
-Delivery currently works on the machine that runs Pi. For a script run on
-another host, give the agent the log path or a summary. The SSH tunnels, route
-registry (`~/.sysop/pi-session`), sockets and the options `--register-pi-route`
-and `--deliver-pi-results` of 0.2.12 and earlier are gone.
+### Other hosts
+
+```sh
+sysop-remote add server-01       # Pi workspace in ~/.sysop/server-01
+sysop-remote install server-01   # sysop-bundle and project on the host (asks for sudo)
+sysop-remote check               # all hosts
+```
+
+Open the workspace in Pi. Its tools run on the host over SSH, and results come
+back the same way: Pi runs `ssh server-01 sysop-results --follow <session-id>`
+while the session is open. The host never connects to the workstation. Pi stays
+on the workstation; the host gets no agent files. Requirements and details:
+[install.md](share/sysop-agent/bundle/documentation/install.md#set-up-another-host).
 
 ## Pi usage
 

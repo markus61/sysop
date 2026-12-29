@@ -235,7 +235,7 @@ printf '%s: blocked in a sysop agent run; the operator must run sysop-sudo in a 
 exit 126
 EOF
   chmod 700 "$dir/blocked"
-  for tool in sudo sudoedit doas su pkexec sysop-sudo; do
+  for tool in sudo sudoedit doas su pkexec sysop-sudo sysop-remote; do
     ln -s blocked "$dir/$tool"
   done
 }

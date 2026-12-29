@@ -10,6 +10,7 @@ until stdin closes.
   out: {"type": "waiting"}                 another client follows this session
   out: {"type": "result", "event": {...}}
   in:  {"ack": "<run id>"}                 Pi saved it; remove it from the outbox
+  in:  {"ping": true}                      still there (see --idle-exit)
 """
 
 import argparse
@@ -94,7 +95,7 @@ def send(message):
     sys.stdout.flush()
 
 
-def follow(session):
+def follow(session, idle_exit=None):
     outbox = Outbox()
     # One byte per session in a single lock file. The kernel drops the lock
     # when this process ends, so a crash leaves nothing to clean up. sysop-sudo
@@ -105,6 +106,7 @@ def follow(session):
     locked = told = False
     sent = set()
     buffer = b""
+    heard = time.monotonic()
     while True:
         if not locked:
             try:
@@ -121,7 +123,12 @@ def follow(session):
                     sent.add(event["run_id"])
                     send({"type": "result", "event": event})
         if not select.select([0], [], [], POLL)[0]:
+            # sshd may not notice a lost connection for hours. Let go of the
+            # session so that the reconnected client gets the results.
+            if idle_exit and time.monotonic() - heard > idle_exit:
+                raise ResultError("the client stopped responding")
             continue
+        heard = time.monotonic()
         chunk = os.read(0, 65536)
         if not chunk:
             return 0
@@ -130,7 +137,10 @@ def follow(session):
             raise ResultError("request too long")
         for line in lines:
             try:
-                run = json.loads(line)["ack"]
+                request = json.loads(line)
+                if request == {"ping": True}:
+                    continue
+                run = request["ack"]
             except (ValueError, KeyError, TypeError, RecursionError) as exc:
                 raise ResultError("invalid request") from exc
             # Only what this client received can be removed.
@@ -155,6 +165,7 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--list", action="store_true", help="list results no Pi session has collected yet")
     mode.add_argument("--follow", metavar="SESSION", help="stream results for one Pi session (used by Pi)")
+    parser.add_argument("--idle-exit", type=int, metavar="SECONDS", help="with --follow: end if the client is silent")
     args = parser.parse_args()
     os.umask(0o077)
     try:
@@ -162,7 +173,7 @@ def main():
             return show()
         if not ID.fullmatch(args.follow):
             raise ResultError("invalid session ID")
-        return follow(args.follow)
+        return follow(args.follow, args.idle_exit)
     except BrokenPipeError:
         os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
         return 1

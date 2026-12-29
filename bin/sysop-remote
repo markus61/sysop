@@ -1,0 +1,354 @@
+#!/usr/bin/python3 -I
+"""Manage the hosts that Pi administers over SSH from this computer.
+
+  add HOST       create or refresh the Pi workspace ~/.sysop/HOST
+  install HOST   install or update sysop-bundle and the project on HOST
+  check [HOST]   check the connection, versions, project and waiting results
+  list           list the workspaces
+  refresh        update the package files in all workspaces (no network)
+
+HOST is an SSH destination, usually an alias from ~/.ssh/config. Its host key
+must be known, and logging in must work without a password prompt.
+"""
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess as sp
+import sys
+
+HOST = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@-]{0,254}\Z")
+ENV = ("SYSOP_PATH", "OKF_BUNDLE", "SYSOP_SCRIPTS_DIR", "SYSOP_STATE_DIR", "OKF_SCANNER", "OKF_VALIDATOR", "AI_AGENT", "PATH")
+DEFAULT_PATH = "/usr/local/share/sysop"
+SSH = ["ssh", "-x", "-a", "-o", "ClearAllForwardings=yes", "-o", "StrictHostKeyChecking=yes",
+       "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", "-o", "LogLevel=ERROR"]
+HERE = Path(__file__).resolve().parent
+SHARE = HERE.parent / "share/sysop-agent"
+EXTENSION = "sysop-remote.ts"
+MIN_VERSION = (0, 4, 0)
+
+
+class RemoteError(Exception):
+    pass
+
+
+def version():
+    for path in (SHARE / "VERSION", HERE.parent / "share/sysop/VERSION"):  # installed, checkout
+        if path.is_file():
+            return path.read_text().strip()
+    raise RemoteError("incomplete installation: VERSION not found")
+
+
+def numbers(text):
+    match = re.match(r"(\d+)\.(\d+)\.(\d+)", text or "")
+    return tuple(map(int, match.groups())) if match else (0, 0, 0)
+
+
+def ssh(host, script, stdin=sp.DEVNULL, data=None, timeout=60):
+    """Run a POSIX shell script on the host without a terminal."""
+    command = [*SSH, "-T", "-o", "BatchMode=yes", "--", host, "/bin/sh -c " + shlex.quote(script)]
+    try:
+        done = sp.run(command, input=data, stdin=None if data is not None else stdin,
+                      stdout=sp.PIPE, stderr=sp.PIPE, timeout=timeout)
+    except sp.TimeoutExpired as exc:
+        raise RemoteError(f"{host} did not answer in {timeout} s") from exc
+    if done.returncode == 255:
+        raise RemoteError(f"cannot connect to {host}: {done.stderr.decode(errors='replace').strip() or 'SSH failed'}")
+    return done
+
+
+def ask(host, script, **options):
+    done = ssh(host, script, **options)
+    if done.returncode:
+        raise RemoteError(f"{host}: {done.stderr.decode(errors='replace').strip() or f'exit {done.returncode}'}")
+    return done.stdout.decode(errors="replace").strip()
+
+
+def short_name(host):
+    name = ask(host, "uname -n").split("\n")[-1].split(".")[0]
+    if not HOST.match(name):
+        raise RemoteError(f"{host} reports an unusable host name: {name!r}")
+    return name
+
+
+def home():
+    path = Path.home() / ".sysop"
+    path.mkdir(mode=0o700, exist_ok=True)
+    return path
+
+
+def load(workspace):
+    """The checked configuration of a workspace, or None if it is not ours."""
+    try:
+        config = json.loads((workspace / "remote.json").read_text())
+    except FileNotFoundError:
+        return None
+    except ValueError as exc:
+        raise RemoteError(f"invalid JSON: {workspace / 'remote.json'}") from exc
+    if not isinstance(config, dict) or config.get("sysop") != 1:
+        return None
+    if not all(isinstance(config.get(key), str) for key in ("host", "hostname", "cwd")) \
+            or not HOST.match(config["host"]) or not HOST.match(config["hostname"]) \
+            or not config["cwd"].startswith("/") or not isinstance(config.get("env", {}), dict):
+        raise RemoteError(f"invalid settings: {workspace / 'remote.json'}")
+    return config
+
+
+def workspaces():
+    return [path for path in sorted(home().iterdir()) if (path / "remote.json").is_file()]
+
+
+def find(host):
+    config = load(home() / host)
+    if config is None:
+        raise RemoteError(f"no workspace for {host}; run: sysop-remote add {host}")
+    return config
+
+
+def write(path, text):
+    if path.is_file() and not path.is_symlink() and path.read_text(errors="replace") == text:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.new")
+    temporary.write_text(text)
+    os.replace(temporary, path)
+    print(f"wrote {path}")
+
+
+def instructions(config):
+    """The package's AGENTS.md with its introduction replaced for the host."""
+    rules = (SHARE / "project/AGENTS.md").read_text()
+    start, end = "# Local System Administration Project\n", "## Context first\n"
+    if rules.count(start) != 1 or rules.count(end) != 1:
+        raise RemoteError("the packaged AGENTS.md does not have the expected sections")
+    intro = (SHARE / "project/REMOTE.md").read_text().replace("@HOST@", config["host"]).replace("@PATH@", config["cwd"])
+    return rules[:rules.index(start)] + intro + "\n" + rules[rules.index(end):]
+
+
+def package_files(workspace, config):
+    write(workspace / "AGENTS.md", instructions(config))
+    write(workspace / "INIT.md", (SHARE / "project/INIT.md").read_text())
+    write(workspace / ".pi/extensions" / EXTENSION, (SHARE / "pi" / EXTENSION).read_text())
+
+
+def add(args):
+    host = args.host
+    workspace = home() / host
+    if workspace.exists() and not (workspace / "remote.json").exists() and any(workspace.iterdir()):
+        raise RemoteError(f"{workspace} exists and is not a workspace")
+    current = load(workspace)
+    old = current
+    if old is None and (workspace / "remote.json").exists():  # hand-made, before 0.4.0
+        old = json.loads((workspace / "remote.json").read_text())
+        if not isinstance(old, dict) or old.get("host") != host:
+            raise RemoteError(f"{workspace / 'remote.json'} is for another host")
+    env = old.get("env") if old and isinstance(old.get("env"), dict) else {}
+    path = args.path or env.get("SYSOP_PATH") or DEFAULT_PATH
+    if not re.fullmatch(r"/[A-Za-z0-9_./+-]+", path):
+        raise RemoteError("the project path must be absolute and without spaces or special characters")
+    path = os.path.normpath(path)
+    hostname = args.hostname or short_name(host)
+    if not HOST.match(hostname):
+        raise RemoteError("invalid --hostname")
+    if current and current["hostname"] != hostname and not args.hostname:
+        raise RemoteError(f"{host} is now {hostname}, but the workspace is for {current['hostname']}. "
+                          f"If that is right, repeat with --hostname {hostname}")
+    config = {"sysop": 1, "host": host, "hostname": hostname, "cwd": path,
+              "env": {key: value for key, value in env.items() if key in ENV and isinstance(value, str)}
+              | {"SYSOP_PATH": path, "OKF_BUNDLE": f"{path}/bundle", "SYSOP_SCRIPTS_DIR": f"{path}/scripts"}}
+    if current is None and workspace.exists():
+        # Keep what somebody wrote. A second extension would fight over the tools.
+        backup = workspace / ".pi" / ("backup-" + dt.datetime.now().strftime("%Y%m%dT%H%M%S"))
+        kept = [workspace / name for name in ("AGENTS.md", "INIT.md", "remote.json")]
+        kept += [entry for entry in (workspace / ".pi").glob("*") if entry.is_file()]
+        kept += [entry for entry in (workspace / ".pi/extensions").glob("*")]
+        for entry in kept:
+            if entry.exists() or entry.is_symlink():
+                target = backup / entry.relative_to(workspace)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                entry.rename(target)
+        print(f"moved the previous files to {backup}")
+    write(workspace / "remote.json", json.dumps(config, indent=2) + "\n")
+    package_files(workspace, config)
+    print(f"Open {workspace} as a workspace in Pi, or reload its sessions.")
+    return 0
+
+
+def state(host, config):
+    """What is on the host, in one connection."""
+    path = shlex.quote(config["cwd"])
+    text = ask(host, f"""
+        echo "name=$(uname -n | cut -d. -f1)"
+        echo "debian=$(command -v apt-get)"
+        echo "version=$(dpkg-query -W -f='${{Version}}' sysop-bundle 2>/dev/null)"
+        echo "results=$(command -v sysop-results)"
+        echo "agent=$(dpkg-query -W -f='${{Status}}' sysop-agent 2>/dev/null)"
+        test -d {path}/bundle && echo project=yes
+        test -w {path} && echo writable=yes
+        test -e {path}/.git && echo git=yes
+        if test -e {path}/.git && command -v git >/dev/null; then
+            echo "dirty=$(git -C {path} status --porcelain | wc -l)"
+            echo "extra=$(git -C {path} ls-files | grep -vcE '^(bundle|scripts)/')"
+        fi
+        echo "waiting=$(ls "$HOME/.sysop/outbox" 2>/dev/null | grep -c '[.]json$')"
+        test ! -e "$HOME/.sysop" || echo "private=$(stat -c %a "$HOME/.sysop")"
+        true""")
+    found = dict(line.split("=", 1) for line in text.splitlines() if re.match(r"[a-z]+=", line))
+    if found.get("name") != config["hostname"]:
+        raise RemoteError(f"wrong host: {host} is {found.get('name')}, expected {config['hostname']}")
+    return found
+
+
+def check_host(host):
+    problems = 0
+
+    def report(good, text, fix=""):
+        nonlocal problems
+        problems += not good
+        print(f"  {'ok      ' if good else 'PROBLEM '} {text}" + (f" -> {fix}" if fix and not good else ""))
+
+    print(host)
+    try:
+        config = find(host)
+        found = state(host, config)
+    except RemoteError as exc:
+        report(False, str(exc))
+        return 1
+    install = f"sysop-remote install {host}"
+    report(True, f"connected to {config['hostname']}")
+    report(numbers(found["version"]) >= MIN_VERSION and bool(found["results"]),
+           f"sysop-bundle {found['version'] or 'is not installed'}", install)
+    report(found.get("project") == "yes", f"project {config['cwd']}", install)
+    if found.get("project") == "yes":
+        report(found.get("git") == "yes", "project has its own git repository", install)
+        report(found.get("extra", "0") == "0", "git tracks only bundle/ and scripts/", install)
+        print(f"  info     {found.get('dirty', '?')} uncommitted change(s)")
+    report(found.get("private", "700") == "700", "~/.sysop is private", f"ssh {host} chmod 700 .sysop")
+    extension = home() / host / ".pi/extensions" / EXTENSION
+    report(extension.is_file() and extension.read_bytes() == (SHARE / "pi" / EXTENSION).read_bytes(),
+           "workspace is up to date", "sysop-remote refresh")
+    print(f"  info     {found['waiting']} result(s) waiting for a Pi session")
+    return 1 if problems else 0
+
+
+def check(args):
+    hosts = [args.host] if args.host else [path.name for path in workspaces()]
+    return max([check_host(host) for host in hosts], default=0)
+
+
+def show(_args):
+    for path in workspaces():
+        config = load(path)
+        print(f"{path.name}  {config['hostname']}:{config['cwd']}" if config
+              else f"{path.name}  made by hand; run: sysop-remote add {path.name}")
+    return 0
+
+
+def refresh(_args):
+    for path in workspaces():
+        try:
+            config = load(path)
+            if config:
+                package_files(path, config)
+            else:
+                print(f"{path.name}: made by hand, not changed. To convert it, run: sysop-remote add {path.name}")
+        except (RemoteError, OSError) as exc:
+            print(f"{path.name}: {exc}", file=sys.stderr)
+    return 0
+
+
+def package(path):
+    name = f"sysop-bundle_{version()}_all.deb"
+    places = [Path(path)] if path else [SHARE / name, Path("/usr/share/sysop-agent") / name, HERE.parent / "dist" / name]
+    for place in places:
+        if place.is_file():
+            return place
+    raise RemoteError(f"{places[0]} not found; name the package with --deb")
+
+
+def install(args):
+    host = args.host
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise RemoteError("install needs a terminal: sudo on the host asks for your password")
+    config = find(host)
+    deb = package(args.deb)
+    found = state(host, config)
+    if not found["debian"]:
+        raise RemoteError(f"{host} is not a Debian system")
+    if found.get("dirty", "0") != "0":
+        raise RemoteError(f"the project on {host} has uncommitted changes; commit them first: "
+                          f"ssh -t {host} git -C {config['cwd']} status")
+    path = shlex.quote(config["cwd"])
+    print(f"On {host} ({config['hostname']}):\n"
+          f"  1. sudo apt-get install {deb.name}   (installed: {found['version'] or 'none'})\n"
+          f"  2. sysop-init {'--update ' if found.get('project') else ''}{config['cwd']}   (as your user)")
+    if input("Continue? [y/N] ").strip().lower() not in ("y", "yes"):
+        raise RemoteError("cancelled; nothing was changed")
+    data = deb.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    directory = ask(host, "mktemp -d /tmp/sysop-install.XXXXXXXX").split("\n")[-1]
+    if not re.fullmatch(r"/tmp/sysop-install\.[A-Za-z0-9]+", directory):
+        raise RemoteError(f"unexpected temporary directory: {directory!r}")
+    try:
+        ask(host, f"cat > {directory}/{deb.name} && echo '{digest}  {directory}/{deb.name}' | sha256sum -c --quiet && "
+                  f"chmod 755 {directory}", data=data, timeout=300)
+        steps = f"""set -e
+sudo apt-get install --yes {directory}/{deb.name}
+test ! -e "$HOME/.sysop" || chmod 700 "$HOME/.sysop"
+if test ! -d {path}; then sudo install -d -o "$(id -un)" -g "$(id -gn)" {path}; fi
+if test -d {path}/bundle; then sysop-init --update {path}; else sysop-init {path}; fi"""
+        done = sp.run([*SSH, "-t", "--", host, "/bin/sh -c " + shlex.quote(steps)])
+    finally:
+        ssh(host, f"rm -rf -- {directory}")
+    if done.returncode:
+        raise RemoteError(f"the installation on {host} failed (exit {done.returncode}); see above")
+    print()
+    result = check_host(host)
+    print(f"Review and commit the project changes, if any: ssh -t {host} git -C {config['cwd']} status")
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    def host_name(text):
+        if not HOST.match(text) or text in ("outbox", "followers"):
+            raise argparse.ArgumentTypeError("expected an SSH alias or user@host")
+        return text
+
+    sub = commands.add_parser("add")
+    sub.add_argument("host", type=host_name)
+    sub.add_argument("--path", help=f"project directory on the host (default {DEFAULT_PATH})")
+    sub.add_argument("--hostname", help="expected `uname -n` up to the first dot; skips asking the host")
+    sub.set_defaults(run=add)
+    sub = commands.add_parser("install")
+    sub.add_argument("host", type=host_name)
+    sub.add_argument("--deb", help="the sysop-bundle package (default: the one shipped with sysop-agent)")
+    sub.set_defaults(run=install)
+    sub = commands.add_parser("check")
+    sub.add_argument("host", nargs="?", type=host_name)
+    sub.set_defaults(run=check)
+    commands.add_parser("list").set_defaults(run=show)
+    commands.add_parser("refresh").set_defaults(run=refresh)
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        if os.geteuid() == 0:
+            raise RemoteError("run as your normal user")
+        return args.run(args)
+    except (RemoteError, OSError, ValueError) as exc:
+        print(f"sysop-remote: {exc}", file=sys.stderr)
+        return 1
+    except (KeyboardInterrupt, EOFError):
+        print("\nsysop-remote: interrupted", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -25,7 +25,7 @@ dir=""
 if [ "${TEST_READ_STDIN:-false}" = true ]; then cat > "$SYSOP_STATE_DIR/stdin"; fi
 if [ "${TEST_PRIVILEGE_GUARDS:-false}" = true ]; then
   awk '$1 == "NoNewPrivs:" { found = ($2 == 1) } END { exit !found }' /proc/self/status
-  for tool in sudo sudoedit doas su pkexec sysop-sudo; do
+  for tool in sudo sudoedit doas su pkexec sysop-sudo sysop-remote; do
     status=0
     "$tool" </dev/null > "$SYSOP_STATE_DIR/guard-$tool" 2>&1 || status=$?
     test "$status" -eq 126
@@ -144,7 +144,7 @@ printf 'unexpected account lookup\n' >> "$TEST_SWITCH_LOG"
 exit 99
 GETENT
 chmod +x "$tmp/bin/sudo" "$tmp/bin/getent"
-for tool in sudoedit doas su pkexec sysop-sudo; do ln -s sudo "$tmp/bin/$tool"; done
+for tool in sudoedit doas su pkexec sysop-sudo sysop-remote; do ln -s sudo "$tmp/bin/$tool"; done
 TEST_PRIVILEGE_GUARDS=true run --new 'same account' > "$tmp/out"
 test "$(head -n 1 "$SYSOP_STATE_DIR/identity")" = human
 test "$(tail -n 1 "$SYSOP_STATE_DIR/identity")" = "$HOME"

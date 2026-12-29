@@ -17,6 +17,7 @@ if [[ ! -r "$OKF_VALIDATOR" ]]; then
     echo "Missing OKF validator: $OKF_VALIDATOR (install the okf-generate skill or set OKF_VALIDATOR)" >&2
     exit 1
 fi
+real_home="$HOME"
 export HOME="$tmp/home"
 mkdir -p "$tmp/forbidden"
 printf '#!/usr/bin/env bash\necho invoked >> "$OKN_CALL_LOG"\nexit 97\n' > "$tmp/forbidden/okn"
@@ -173,6 +174,13 @@ check "Pi wrapper sessions and failures" bash "$root/tests/pi-wrapper.sh"
 check "sysop-sudo terminal workflow" python3 "$root/tests/sysop-sudo.py"
 if command -v node >/dev/null && node -e 'if (!process.features.typescript) process.exit(1)'; then
     check "live Pi result delivery" node "$root/tests/pi-delivery.mjs"
+    # Pi itself is not a dependency of the tests; use an installed one.
+    loader="${SYSOP_TEST_PI_LOADER:-$(find "$real_home/.pi/agent/install/releases" -path '*pi-coding-agent/dist/core/extensions/loader.js' 2>/dev/null | sort -V | tail -n 1)}"
+    if [[ -n $loader ]]; then
+        check "Pi tools run on the remote host only" node "$root/tests/remote-router.mjs" "$loader"
+    else
+        echo "  skip  remote tool routing (no Pi found; set SYSOP_TEST_PI_LOADER)"
+    fi
 else
     echo "Skipping live Pi delivery test (requires Node with TypeScript stripping)"
 fi

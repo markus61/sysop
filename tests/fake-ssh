@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# ssh for tests: run the command as the "host" $FAKE_HOSTS/<destination>.
+set -euo pipefail
+printf '%q ' "$@" >> "$FAKE_HOSTS/calls"; echo >> "$FAKE_HOSTS/calls"
+while [[ $1 != -- ]]; do shift; done
+host="$FAKE_HOSTS/$2"
+[[ -d $host && ! -e $host/offline ]] || { echo "ssh: connect to host $2 port 22: fixture offline" >&2; exit 255; }
+shift 2
+# Like sshd: a shell gets the joined words, and no environment of the client.
+exec env -i HOME="$host/home" PATH="$host/bin:$host/root/usr/bin:/usr/bin:/bin" FAKE_HOST="$host" TERM=dumb GIT_CONFIG_GLOBAL=/dev/null /bin/sh -c "cd; $*"

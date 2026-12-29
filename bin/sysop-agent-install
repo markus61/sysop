@@ -37,4 +37,5 @@ trap 'rm -f "$tmp"' EXIT
 install -m 644 "$source" "$tmp"
 mv -fT "$tmp" "$destination/sysop-delivery.ts"
 echo "Installed/updated $destination/sysop-delivery.ts"
+"$here/sysop-remote" refresh
 echo 'In a running Pi session, use /reload; otherwise start Pi normally.'

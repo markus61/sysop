@@ -1,17 +1,61 @@
 // Bring sysop-sudo results into the Pi session that prepared the script.
 //
-// While a session is open, this follows `sysop-results --follow <session>`.
+// While a session is open, this follows `sysop-results --follow <session>`, on
+// this computer or, in a workspace of `sysop-remote`, over SSH on its host.
 // Results stay in the outbox of the host that ran the script until Pi has
 // saved them in the session file, so closing or killing Pi loses nothing.
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, constants, fsyncSync, openSync } from "node:fs";
+import { closeSync, constants, fsyncSync, openSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const TYPE = "sysop-execution-result";
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}(?![\s\S])/;
 const LINE_LIMIT = 262144;
 const hash = (data: string) => createHash("sha256").update(data).digest("hex");
+
+interface Source {
+  command: string;
+  args: string[];
+  // The SSH destination from the local configuration. What the host says about
+  // itself in a result is only shown.
+  host?: string;
+}
+
+const HOST = /^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,254}$/;
+const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
+// A host that loses the connection must notice, or it would keep a result for a
+// client that is gone.
+const PING = 15000;
+const REMOTE_IDLE = 60;
+const WRONG_HOST = 90;
+
+function source(cwd: string, sessionId: string): Source {
+  let config: any;
+  try {
+    config = JSON.parse(readFileSync(join(cwd, "remote.json"), "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" && /[\\/]\.sysop[\\/]/.test(cwd)) throw new Error("invalid remote.json");
+  }
+  // Other projects may have a remote.json of their own.
+  if (config?.sysop === undefined) return { command: "sysop-results", args: ["--follow", sessionId] };
+  if (config.sysop !== 1 || typeof config.host !== "string" || !HOST.test(config.host) ||
+      typeof config.hostname !== "string" || !HOST.test(config.hostname)) {
+    throw new Error("invalid remote.json; run sysop-remote add <host>");
+  }
+  const { host, hostname } = config;
+  const script = `actual=$(uname -n); [ "\${actual%%.*}" = ${quote(hostname)} ] || ` +
+    `{ echo "wrong host: expected ${hostname}, got $actual" >&2; exit ${WRONG_HOST}; }; ` +
+    `sysop-results --help 2>/dev/null | grep -q -e --idle-exit || { echo "sysop is missing or too old on ${host}; run: sysop-remote install ${host}" >&2; exit 91; }; ` +
+    `exec sysop-results --follow ${quote(sessionId)} --idle-exit ${REMOTE_IDLE}`;
+  return {
+    host, command: "ssh",
+    args: ["-T", "-x", "-a", "-o", "ClearAllForwardings=yes", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+      "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", "-o", "LogLevel=ERROR",
+      "--", host, "/bin/sh -c " + quote(script)],
+  };
+}
 
 interface Result {
   version: 2;
@@ -64,10 +108,11 @@ function check(e: any, sessionId: string): Result {
 const clean = (text: string) => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
   (c) => c === "\n" || c === "\t" ? c : "\uFFFD");
 
-function format(e: Result): string {
+function format(e: Result, host?: string): string {
   return [
     "sysop-sudo execution result (operator ran the command separately)",
     `Run: ${e.run_id} | Action: ${e.action} | Commit: ${e.commit}`,
+    ...(host === undefined ? [] : [`SSH destination: ${JSON.stringify(host)}`]),
     `Host: ${JSON.stringify(clean(e.machine))} | Script: ${JSON.stringify(clean(e.script))}`,
     `Project: ${JSON.stringify(clean(e.project))}`,
     `Script started: ${e.started ? "yes" : "no"} | Exit status: ${e.exit_status} | Run count: ${e.run_count ?? "unavailable"}`,
@@ -84,6 +129,7 @@ export default function (pi: ExtensionAPI) {
   let following: Promise<void> | undefined;
   let child: ChildProcessWithoutNullStreams | undefined;
   let status = "not started";
+  let host: string | undefined;
   let healthy = false;
   const pending = new Map<string, Pending>();
 
@@ -121,7 +167,7 @@ export default function (pi: ExtensionAPI) {
     item.sent = true;
     pi.sendMessage({
       customType: TYPE,
-      content: format(item.event),
+      content: format(item.event, host),
       display: true,
       details: { sessionId: ctx.sessionManager.getSessionId(), deliveryId: item.deliveryId, digest: item.digest } satisfies Receipt,
     }, { deliverAs: "followUp", triggerTurn: true });
@@ -131,7 +177,8 @@ export default function (pi: ExtensionAPI) {
     const event = check(data, ctx.sessionManager.getSessionId());
     if (!pending.has(event.run_id)) {
       const item = {
-        event, deliveryId: JSON.stringify([event.machine, event.project, event.run_id]),
+        event, deliveryId: JSON.stringify(host === undefined
+          ? [event.machine, event.project, event.run_id] : [host, event.project, event.run_id, "ssh"]),
         digest: hash(JSON.stringify(event)), sent: false,
       };
       const saved = receipts(ctx).get(item.deliveryId);
@@ -143,15 +190,18 @@ export default function (pi: ExtensionAPI) {
   }
 
   // One connection. Resolves when it ends, with whether to try again.
-  function connect(ctx: ExtensionContext, signal: AbortSignal) {
+  function connect(ctx: ExtensionContext, signal: AbortSignal, from: Source) {
     return new Promise<{ retry: boolean; connected: boolean }>((resolve) => {
-      const current = spawn("sysop-results", ["--follow", ctx.sessionManager.getSessionId()], { stdio: "pipe" });
+      const current = spawn(from.command, from.args, { stdio: "pipe", env: { ...process.env, SSH_ASKPASS_REQUIRE: "never" } });
       child = current;
       let connected = false;
       let missing = false;
       let buffer = "";
       let stderr = "";
       let kill: ReturnType<typeof setTimeout> | undefined;
+      const ping = from.host === undefined ? undefined : setInterval(() => {
+        if (current.stdin.writable) current.stdin.write('{"ping":true}\n');
+      }, PING);
       const stop = () => {
         current.stdin.end();
         kill ??= setTimeout(() => current.kill("SIGKILL"), 1000);
@@ -172,7 +222,7 @@ export default function (pi: ExtensionAPI) {
               connected = true;
             } else if (message.type === "listening") {
               healthy = true;
-              status = "listening for sysop-sudo results";
+              status = `listening for sysop-sudo results${from.host === undefined ? "" : ` on ${from.host}`}`;
             } else if (message.type === "waiting") {
               status = "this session is open in another Pi, which receives the results";
             } else if (message.type === "result") {
@@ -185,26 +235,31 @@ export default function (pi: ExtensionAPI) {
       });
       current.on("error", (error: NodeJS.ErrnoException) => {
         missing = error.code === "ENOENT";
-        stderr = missing ? "sysop-results not found; install the sysop bundle, then reload this session" : String(error);
+        stderr = missing ? `${from.command} not found; ${from.host === undefined ? "install the sysop bundle" : "install the OpenSSH client"}, then reload this session` : String(error);
       });
-      current.on("close", () => {
+      current.on("close", (code) => {
         clearTimeout(kill);
+        clearInterval(ping);
         signal.removeEventListener("abort", stop);
         if (child === current) child = undefined;
         healthy = false;
         status = clean(stderr).trim() || "sysop-results ended";
-        resolve({ retry: !missing, connected });
+        resolve({ retry: !missing && !(from.host !== undefined && code === WRONG_HOST), connected });
       });
       if (signal.aborted) stop();
     });
   }
 
-  async function follow(ctx: ExtensionContext, signal: AbortSignal) {
+  async function follow(ctx: ExtensionContext, signal: AbortSignal, from: Source) {
     let delay = 1000;
     let warned = false;
     while (!signal.aborted) {
-      const { retry, connected } = await connect(ctx, signal);
-      if (signal.aborted || !retry) return;
+      const { retry, connected } = await connect(ctx, signal, from);
+      if (signal.aborted) return;
+      if (!retry) {
+        if (from.host !== undefined) ctx.ui.notify(`sysop delivery stopped: ${status}`, "warning");
+        return;
+      }
       if (connected) delay = 1000;
       if (!warned) ctx.ui.notify(`sysop delivery interrupted, retrying: ${status}`, "warning");
       warned = true;
@@ -246,10 +301,19 @@ export default function (pi: ExtensionAPI) {
       status = "this session is not saved, so it cannot receive results";
       return;
     }
-    status = "starting";
+    let from: Source;
+    try {
+      from = source(ctx.cwd, ctx.sessionManager.getSessionId());
+    } catch (error) {
+      status = clean(String(error));
+      ctx.ui.notify(`sysop delivery unavailable: ${status}`, "warning");
+      return;
+    }
+    host = from.host;
+    status = host === undefined ? "starting" : `connecting to ${host}`;
     active = ctx;
     lifetime = new AbortController();
-    following = follow(ctx, lifetime.signal);
+    following = follow(ctx, lifetime.signal, from);
   });
 
   pi.on("session_shutdown", async () => {

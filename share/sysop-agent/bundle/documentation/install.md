@@ -30,7 +30,7 @@ Two packages, by role:[^packaging]
 | Package | Where | Contents |
 |---|---|---|
 | `sysop-bundle` | Every machine | `sysop-sudo`, `sysop-results`, `sysop-init`, [kb](kb.md), the empty knowledge bundle, and the OKF scanner and validator |
-| `sysop-agent` | Only the workstation that runs Pi | The [sysop](sysop.md) wrapper, `AGENTS.md`, `INIT.md`, agent rules, this page and the sysop page, the `sysop-delivery` extension and `sysop-agent-install` |
+| `sysop-agent` | Only the workstation that runs Pi | The [sysop](sysop.md) wrapper, `AGENTS.md`, `INIT.md`, agent rules, this page and the sysop page, the Pi extensions, `sysop-agent-install`, and `sysop-remote` with the matching `sysop-bundle` package for other hosts |
 
 A remote needs neither Pi nor agent instructions. `sysop-agent` requires
 `sysop-bundle`. Pi itself is installed separately.
@@ -138,6 +138,31 @@ Install `kb` on your `PATH`; every project includes its guide at
 `bundle/documentation/kb.md`. No bundle
 registration is performed. Relative bundle paths resolve from the caller's
 working directory; use an absolute `OKF_BUNDLE` to work from anywhere.
+
+# Set up another host
+
+Pi stays on the workstation and works on the host over SSH. The host needs
+Debian, `sudo` for your account, an entry in `~/.ssh/config` or `user@host`, a
+known host key, and a login without a password prompt. Run these on the
+workstation:[^remote]
+
+```bash
+sysop-remote add server-01       # Pi workspace in ~/.sysop/server-01
+sysop-remote install server-01   # sysop-bundle and the project; asks for sudo there
+sysop-remote check server-01     # later, or without a name for all hosts
+```
+
+`install` shows its steps and asks first. It refuses if the project on the host
+has uncommitted changes. Repeat it after updating sysop on the workstation.
+`--path` of `add` selects another project directory than
+`/usr/local/share/sysop`.
+
+Open `~/.sysop/server-01` as a workspace in Pi. Its `bash`, `read`, `write` and
+`edit` tools run on the host; other tools are disabled. Every operation first
+checks the host name, so a changed alias stops the work instead of moving it.
+Agent instructions stay on the workstation. `add` converts a workspace made by
+hand and keeps its files in `.pi/backup-<time>/`. `sysop-agent-install` updates
+the package files in all workspaces.
 
 # Create the project for a machine
 
@@ -317,3 +342,4 @@ Debian 11–13 or Ubuntu 20.04–24.04.
 [^pi]: Pi's installation and CLI documentation.
 
 [^runner]: The sysop-sudo CLI and terminal confirmation workflow.
+[^remote]: `sysop-remote --help` and `share/sysop-agent/pi/sysop-remote.ts` in the package.

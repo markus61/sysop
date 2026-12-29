@@ -47,7 +47,7 @@ The script that changes `/etc` commits it itself. No etckeeper command is ever l
 
 This section is the only place that defines sudo handling, for every harness: Pi started as `sysop`, as `pi` or in pi-gui. Agent files add nothing to it except the hand-over wording.
 
-An agent never invokes `sudo`, `sudoedit`, `doas`, `su`, `pkexec`, `sysop-sudo`, or a root script. Never use an absolute path, SSH, another process, or another tool to bypass that rule. The operator reviews the script, undo (if any), and resolution separately, then runs `sysop-sudo` as their normal user in a separate terminal on the named execution host and confirms there. The prompt shows a summary; `d` shows the pinned script and changes. The target's own sudo policy still applies. These are agent rules, not a full permission sandbox.
+An agent never invokes `sudo`, `sudoedit`, `doas`, `su`, `pkexec`, `sysop-sudo`, `sysop-remote install`, or a root script. Never use an absolute path, SSH, another process, or another tool to bypass that rule. The operator reviews the script, undo (if any), and resolution separately, then runs `sysop-sudo` as their normal user in a separate terminal on the named execution host and confirms there. The prompt shows a summary; `d` shows the pinned script and changes. The target's own sudo policy still applies. These are agent rules, not a full permission sandbox.
 
 The workflow for anything requiring root:
 

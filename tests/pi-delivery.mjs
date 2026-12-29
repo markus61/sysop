@@ -1,7 +1,7 @@
 // Exercise the Pi extension with the real sysop-results and a mock Pi session.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import delivery from "../share/sysop-agent/pi/sysop-delivery.ts";
@@ -19,7 +19,8 @@ const base = {
   log: "/srv/target.log", output: "fixture output\n\x1b[31mred", truncated: false,
 };
 const file = (run) => join(outbox, `${run}.json`);
-function queue(run, fields = {}) {
+function queue(run, fields = {}, box = outbox) {
+  const file = (name) => join(box, `${name}.json`);
   writeFileSync(`${file(run)}.tmp`, JSON.stringify({ ...base, run_id: run, ...fields }) + "\n", { mode: 0o600 });
   spawnSync("mv", [`${file(run)}.tmp`, file(run)]);
 }
@@ -34,7 +35,7 @@ const pause = () => new Promise((resolve) => setTimeout(resolve, 1300));
 const live = [];
 
 // One Pi window. persist: whether Pi writes messages to the session at once.
-function pi(id = "session-1", persist = true) {
+function pi(id = "session-1", persist = true, cwd = home) {
   const hooks = new Map();
   const commands = new Map();
   const window = { hooks, writes: [], alerts: [], entries: [], persist, session: join(home, `${id}.jsonl`) };
@@ -44,7 +45,7 @@ function pi(id = "session-1", persist = true) {
     window.entries.push(entry);
   };
   window.ctx = {
-    mode: "rpc", hasUI: true, hasPendingMessages: () => false,
+    cwd, mode: "rpc", hasUI: true, hasPendingMessages: () => false,
     ui: { notify: (message) => window.alerts.push(message) },
     sessionManager: {
       getEntries: () => window.entries, getSessionId: () => id, getSessionFile: () => window.session,
@@ -158,6 +159,70 @@ try {
   await pause();
   assert.equal(spawnSync("pgrep", ["-P", String(process.pid), "-f", "sysop-results"]).status, 1, "no follower left behind");
 
+  // A workspace of sysop-remote follows its host over SSH, and only that.
+  const hosts = join(home, "hosts");
+  mkdirSync(hosts);
+  process.env.FAKE_HOSTS = hosts;
+  symlinkSync(fileURLToPath(new URL("./fake-ssh", import.meta.url)), join(bin, "ssh"));
+  const alpha = join(hosts, "alpha");
+  spawnSync(fileURLToPath(new URL("./fake-host.sh", import.meta.url)), [alpha, "alpha-node"]);
+  const remoteBox = join(alpha, "home", ".sysop", "outbox");
+  mkdirSync(remoteBox, { recursive: true, mode: 0o700 });
+  chmodSync(join(alpha, "home", ".sysop"), 0o700);
+  const workspace = join(home, ".sysop", "alpha");
+  mkdirSync(workspace);
+  const configure = (fields) => writeFileSync(join(workspace, "remote.json"),
+    JSON.stringify({ sysop: 1, host: "alpha", hostname: "alpha-node", cwd: "/srv/project", ...fields }));
+  configure({});
+
+  // An older sysop on the host does not know the options used here.
+  writeFileSync(join(alpha, "bin", "sysop-results"), "#!/bin/sh\necho 'usage: old'; exit 2\n", { mode: 0o755 });
+  queue("remote-1", { session_id: "session-r" }, remoteBox);
+  queue("local-1", { session_id: "session-r" });
+  const remote = pi("session-r", true, workspace);
+  await remote.emit("session_start");
+  // sysop missing or outdated on the host: say so, keep trying, deliver once installed.
+  await until(() => remote.alerts.some((text) => text.includes("run: sysop-remote install alpha")), "missing sysop");
+  rmSync(join(alpha, "bin", "sysop-results"));
+  symlinkSync(fileURLToPath(new URL("../bin/sysop-results", import.meta.url)), join(alpha, "bin", "sysop-results"));
+  await until(() => !existsSync(join(remoteBox, "remote-1.json")), "remote result");
+  assert.match(await remote.command(), /listening for sysop-sudo results on alpha/);
+  assert.equal(remote.writes.length, 1);
+  assert.match(remote.writes[0].message.content, /SSH destination: "alpha"/);
+  assert(existsSync(file("local-1")), "a remote session does not take local results");
+  rmSync(file("local-1"));
+  for (const call of readFileSync(join(hosts, "calls"), "utf8").trim().split("\n")) {
+    assert(call.includes("BatchMode=yes") && call.includes("StrictHostKeyChecking=yes") && !call.includes(" -R "));
+  }
+
+  // The connection drops while the host has a result: it arrives afterwards.
+  writeFileSync(join(alpha, "offline"), "");
+  spawnSync("pkill", ["-KILL", "-P", String(process.pid), "-f", "--", "--follow"]);
+  queue("remote-2", { session_id: "session-r" }, remoteBox);
+  await pause();
+  assert(existsSync(join(remoteBox, "remote-2.json")));
+  rmSync(join(alpha, "offline"));
+  await until(() => !existsSync(join(remoteBox, "remote-2.json")), "reconnected");
+  assert.equal(remote.writes.length, 2);
+  await remote.emit("session_shutdown");
+
+  // Another machine behind the alias, or broken settings: stop, never go local.
+  configure({ hostname: "other-node" });
+  queue("remote-3", { session_id: "session-w" }, remoteBox);
+  queue("local-3", { session_id: "session-w" });
+  const wrong = pi("session-w", true, workspace);
+  await wrong.emit("session_start");
+  await until(() => wrong.alerts.some((text) => /stopped: wrong host: expected other-node, got alpha-node/.test(text)), "wrong host");
+  configure({ host: "-oProxyCommand=x" });
+  const invalid = pi("session-w", true, workspace);
+  await invalid.emit("session_start");
+  assert.match(invalid.alerts.at(-1), /invalid remote.json/);
+  await pause();
+  assert.equal(wrong.writes.length + invalid.writes.length, 0);
+  assert(existsSync(join(remoteBox, "remote-3.json")) && existsSync(file("local-3")));
+  rmSync(file("local-3"));
+  rmSync(join(bin, "ssh"));
+
   // Without the bundle there is a clear status and no retry loop.
   process.env.PATH = bin;
   const missing = pi("session-2");
@@ -172,6 +237,7 @@ try {
 } finally {
   await Promise.all(live.map((window) => window.emit("session_shutdown")));
   for (const key of ["HOME", "PATH"]) process.env[key] = originalEnv[key];
+  delete process.env.FAKE_HOSTS;
   rmSync(home, { recursive: true, force: true });
 }
 console.log("Pi result delivery tests passed");

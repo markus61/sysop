@@ -11,5 +11,6 @@ Description: Pi side of sysop, for the workstation that runs the agent
  Includes the sysop wrapper, the agent instructions and pages, the
  sysop-delivery extension and sysop-agent-install, which updates Pi to the
  latest stable release and installs the extension for the calling user.
+ sysop-remote sets up other hosts with the included sysop-bundle package.
  Install Pi separately. Run sysop-agent-install without sudo after installing
  or updating this package. Package installation never changes user homes.
