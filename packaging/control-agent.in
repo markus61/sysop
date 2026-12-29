@@ -8,7 +8,7 @@ Breaks: sysop-bundle (<< 0.3.0)
 Replaces: sysop-bundle (<< 0.3.0)
 Maintainer: sysop maintainers <root@localhost>
 Description: Pi side of sysop, for the workstation that runs the agent
- Includes the sysop wrapper, the agent instructions (AGENTS.md, INIT.md), the
+ Includes the sysop wrapper, the agent instructions and pages, the
  sysop-delivery extension and sysop-agent-install, which updates Pi to the
  latest stable release and installs the extension for the calling user.
  Install Pi separately. Run sysop-agent-install without sudo after installing

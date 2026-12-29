@@ -53,12 +53,10 @@ echo "sysop-init"
 "$root/bin/sysop-init" "$project" >"$tmp/init.log" 2>&1 || { cat "$tmp/init.log"; fail "sysop-init exits 0"; }
 check "AGENTS.md, bundle, scripts/README.md exist, no bin/kb" test -f "$project/AGENTS.md" -a ! -e "$project/bin/kb" -a -f "$project/bundle/localhost.md" -a -f "$project/scripts/README.md"
 check "new projects contain no active OpenCode assets" test ! -e "$project/opencode.jsonc" -a ! -e "$project/opencode.jsonc.in" -a ! -e "$project/bundle/agents/opencode.md"
-check "every bundle has deprecation records and navigation" bash -c '
-    test -f "$1/documentation/deprecations/index.md" &&
-    grep -q "deprecations/" "$1/documentation/index.md" &&
-    grep -qx "status: deprecated" "$1/documentation/deprecations/opencode.md" &&
-    grep -qx "status: deprecated" "$1/documentation/deprecations/okn.md"
-' _ "$project/bundle"
+check "no pages of retired tools" bash -c '! find "$1" "$2/share" | grep -iE "deprecations|okn\.md|opencode"' _ "$project" "$root"
+check "the documentation index links each page once" bash -c '
+    for page in install kb sysop; do test "$(grep -c "($page.md)" "$1")" = 1 || exit 1; done
+' _ "$project/bundle/documentation/index.md"
 mkdir -p "$tmp/pi tools"
 cp /bin/true "$tmp/pi tools/pi"
 PI_BIN="$tmp/pi tools/pi" make -C "$root" doctor >"$tmp/doctor.log"
@@ -76,6 +74,17 @@ tracked() { git -C "$1" ls-files | cut -d/ -f1 | sort -u | tr '\n' ' '; }
 check "the repository tracks only bundle/ and scripts/" test "$(tracked "$project")" = 'bundle scripts '
 check "untracked project files are ignored" test -z "$(git -C "$project" status --porcelain)"
 
+session_of() { git -C "$project" log -1 --format='%(trailers:key=Pi-Session,valueonly)'; }
+commit() { git -C "$project" commit -q --allow-empty "$@"; }
+PI_SESSION_ID=session-1 commit -m 'agent commit' -m 'With a body.' >/dev/null
+check "an agent commit names its Pi session" test "$(session_of)" = session-1
+PI_SESSION_ID=session-1 commit --amend --no-edit >/dev/null
+check "amending does not repeat the session" test "$(session_of)" = session-1
+env -u PI_SESSION_ID git -C "$project" commit -q --allow-empty -m 'manual commit' >/dev/null
+check "a manual commit names no session" test -z "$(session_of)"
+PI_SESSION_ID=$'x\nForged: yes' commit -m 'invalid session' >/dev/null
+check "an invalid session ID is not recorded" bash -c '! git -C "$1" log -1 --format=%B | grep -q Forged' _ "$project"
+
 # A remote: bundle package only, no agent files, no global git identity.
 make -s -C "$root" install-bundle PREFIX="$tmp/remote" >/dev/null
 remote="$tmp/machine/project"
@@ -83,7 +92,7 @@ env -u OKF_SCANNER -u OKF_VALIDATOR SYSOP_PATH="$remote" GIT_CONFIG_GLOBAL=/dev/
     "$tmp/remote/bin/sysop-init" >"$tmp/remote.log" 2>&1 || cat "$tmp/remote.log"
 check "a remote project defaults to SYSOP_PATH with its own repository" test "$(git -C "$remote" rev-parse --show-toplevel)" = "$remote" -a "$(tracked "$remote")" = 'bundle scripts '
 check "a remote gets a local git identity and a first commit" bash -c 'git -C "$1" config --local user.email && git -C "$1" rev-parse HEAD' _ "$remote"
-check "a remote has no agent instructions" bash -c '! ls -d "$1"/{AGENTS.md,INIT.md,CLAUDE.md,Makefile,bundle/agents} 2>/dev/null | grep . && ! grep -rF "](agents/" "$1/bundle"' _ "$remote"
+check "a remote has no agent instructions" bash -c '! ls -d "$1"/{AGENTS.md,INIT.md,CLAUDE.md,Makefile,bundle/agents,bundle/documentation/install.md,bundle/documentation/sysop.md} 2>/dev/null | grep . && ! grep -rF "](agents/" "$1/bundle"' _ "$remote"
 check "a remote bundle has no broken links" bash -c 'OKF_BUNDLE="$1/bundle" kb check 2>&1 | grep -F " 0 warnings"' _ "$remote"
 
 # Before 0.3.0 the project tracked its package files too.
@@ -119,18 +128,15 @@ check "second run creates nothing" grep -q ' 0 created, 0 refreshed' "$tmp/again
 check "second run leaves git clean" test -z "$(git -C "$project" status --porcelain)"
 echo "local edit" >> "$project/AGENTS.md"
 echo "local edit" >> "$project/bundle/index.md"
-sed -i '/(deprecations\/)/d; s@^\* \[sysop\](sysop\.md).*@* [sysop](sysop.md) - Legacy handoff: sysop --sudo.@' "$project/bundle/documentation/index.md"
+sed -i '/(install\.md)/d; s@^\* \[sysop\](sysop\.md).*@* [sysop](sysop.md) - Legacy handoff: sysop --sudo.@' "$project/bundle/documentation/index.md"
 printf '\n%s\n' 'local edit' '* [Local machine](../localhost.md) - Keep this link.' >> "$project/bundle/documentation/index.md"
 sed -i 's@^\* \[sysop\](sysop\.md).*@* [sysop](sysop.md) - Legacy approval: sysop --sudo.@' "$project/bundle/agents/index.md"
-echo "local edit" >> "$project/bundle/documentation/deprecations/index.md"
-echo "local edit" >> "$project/bundle/documentation/deprecations/okn.md"
-rm "$project/bundle/documentation/deprecations/opencode.md"
 "$root/bin/sysop-init" --update "$project" >"$tmp/update.log" 2>&1
 check "--update restores managed files" bash -c "! grep -q 'local edit' '$project/AGENTS.md'"
 check "--update keeps seeded bundle files" bash -c "grep -q 'local edit' '$project/bundle/index.md' && grep -q 'local edit' '$project/bundle/documentation/index.md'"
 check "--update refreshes shipped index links and keeps local entries" bash -c '
     grep -Fq "* [Local machine](../localhost.md)" "$1/documentation/index.md" &&
-    grep -Fq "(deprecations/)" "$1/documentation/index.md" &&
+    grep -Fq "(install.md)" "$1/documentation/index.md" &&
     grep -Fq "with sysop-sudo" "$1/documentation/index.md" &&
     grep -Fq "non-interactive Pi runs" "$1/agents/index.md" &&
     ! grep -Fq "sysop --sudo" "$1/documentation/index.md" "$1/agents/index.md"
@@ -153,11 +159,6 @@ if [[ $EUID -ne 0 ]]; then
     cp -p "$tmp/index.keep" "$locked"
     "$root/bin/sysop-init" --update "$project" >/dev/null 2>&1
 fi
-check "--update restores shipped deprecations and preserves their index" bash -c '
-    test -f "$1/documentation/deprecations/opencode.md" &&
-    ! grep -q "local edit" "$1/documentation/deprecations/okn.md" &&
-    grep -q "local edit" "$1/documentation/deprecations/index.md"
-' _ "$project/bundle"
 
 echo "sysop wrapper"
 check "--version" bash -c "'$root/bin/sysop' --version | grep -q '^sysop '"
@@ -195,8 +196,7 @@ check "install removes the retired Pi approval extension" test ! -e "$tmp/prefix
 check "install removes retired OpenCode payloads and empty service directory" bash -c '
     test ! -e "$1/systemd" &&
     test ! -e "$1/project/opencode.jsonc.in" &&
-    test ! -e "$1/bundle/agents/opencode.md" &&
-    test -f "$1/bundle/documentation/deprecations/opencode.md"
+    test ! -e "$1/bundle/agents/opencode.md"
 ' _ "$tmp/prefix/share/sysop"
 check "installed sysop-init finds its data" bash -c "'$tmp/prefix/bin/sysop-init' --update '$project' >/dev/null 2>&1"
 check "installed sysop reports its version" bash -c "'$tmp/prefix/bin/sysop' --version | grep -q '^sysop [0-9]'"

@@ -88,8 +88,8 @@ privileges your account already has or access to privileged services.
 New agent state is private to your account.
 
 Details, requirements, system-wide and `.deb` installs, update and uninstall:
-[`share/sysop/bundle/documentation/install.md`](share/sysop/bundle/documentation/install.md)
-(`sysop-init` copies it into every project as `bundle/documentation/install.md`).
+[`share/sysop-agent/bundle/documentation/install.md`](share/sysop-agent/bundle/documentation/install.md)
+(where the agent package is installed, `sysop-init` copies it to `bundle/documentation/install.md`).
 
 ## Distributions
 
@@ -123,9 +123,9 @@ that payload but leaves the user's extension copy intact.
 | `bin/sysop-results` | Streams queued results to one Pi session and removes them once Pi has saved them; `--list` shows waiting ones. |
 | `bin/sysop-init` | Creates and updates a project (`--update`, `--no-agent`, `--no-git`). |
 | `bin/kb` | The bundle reader and checker, installed on every machine. |
-| `share/sysop/project/` | The pre-commit hook and `scripts/README.md`. |
-| `share/sysop-agent/` | `AGENTS.md`, `INIT.md`, agent rules and the Pi extension. |
-| `share/sysop/bundle/` | Skeleton bundle: router, stub `localhost.md`, empty indexes for users, findings and resolutions, and the documentation pages (`install`, `kb`, `sysop`), including `documentation/deprecations/` in every bundle. OpenCode and `okn` are deprecated; sysop no longer invokes or requires either tool. |
+| `share/sysop/project/` | The commit hooks (`kb check`, `Pi-Session` trailer) and `scripts/README.md`. |
+| `share/sysop-agent/` | `AGENTS.md`, `INIT.md`, agent rules, the `install` and `sysop` pages, and the Pi extension. |
+| `share/sysop/bundle/` | Skeleton bundle: router, stub `localhost.md`, empty indexes for users, findings and resolutions, and the `kb` page. |
 | `share/sysop/VERSION` | Package version. |
 | `tests/run.sh`, `tests/kb.sh`, `tests/pi-wrapper.sh` | Smoke, filesystem/scanner and Pi integration tests (`make test`) using temporary state and mock agents and checks that agent runs never switch accounts. |
 | `bin/sysop-agent-install` | Updates Pi and installs/updates delivery for the calling user. |

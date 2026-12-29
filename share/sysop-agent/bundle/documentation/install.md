@@ -30,7 +30,7 @@ Two packages, by role:[^packaging]
 | Package | Where | Contents |
 |---|---|---|
 | `sysop-bundle` | Every machine | `sysop-sudo`, `sysop-results`, `sysop-init`, [kb](kb.md), the empty knowledge bundle, and the OKF scanner and validator |
-| `sysop-agent` | Only the workstation that runs Pi | The [sysop](sysop.md) wrapper, `AGENTS.md`, `INIT.md`, agent rules, the `sysop-delivery` extension and `sysop-agent-install` |
+| `sysop-agent` | Only the workstation that runs Pi | The [sysop](sysop.md) wrapper, `AGENTS.md`, `INIT.md`, agent rules, this page and the sysop page, the `sysop-delivery` extension and `sysop-agent-install` |
 
 A remote needs neither Pi nor agent instructions. `sysop-agent` requires
 `sysop-bundle`. Pi itself is installed separately.
@@ -135,7 +135,7 @@ agent-created state is private to your account; atomic `last-session` files have
 mode 600. Existing files are not recursively repermissioned by the wrapper.
 
 Install `kb` on your `PATH`; every project includes its guide at
-`bundle/documentation/kb.md`. `okn` is retired and not required. No bundle
+`bundle/documentation/kb.md`. No bundle
 registration is performed. Relative bundle paths resolve from the caller's
 working directory; use an absolute `OKF_BUNDLE` to work from anywhere.
 
@@ -152,7 +152,9 @@ If you cannot create the directory, `sysop-init` prints the command that does.
 It creates `bundle/` and `scripts/`, a git repository **of its own for this
 machine**, and the first commit. The repository tracks only `bundle/` and
 `scripts/`; the generated `.gitignore` excludes everything else, including
-itself. A hook runs `kb check` before each commit. If git has no identity,
+itself. A hook runs `kb check` before each commit.
+Another adds `Pi-Session: <id>` to commits made by a Pi agent; `sysop-sudo` adds
+the session named in the script. If git has no identity,
 `sysop-init` sets one for this repository, because `sysop-sudo` commits
 too.[^init]
 
@@ -238,8 +240,8 @@ are no longer versioned.** Move machine files worth keeping under `scripts/`
 before you commit. The old `Makefile` is no longer needed.[^init]
 
 `--update` refreshes the agent instructions, the hook, `bundle/agents/sysop.md`,
-and the documentation pages `install.md`, `sysop.md`, `kb.md` and the
-shipped [deprecation records](deprecations/index.md).
+and the documentation pages `kb.md` and, where `sysop-agent` is installed,
+`install.md` and `sysop.md`.
 It refreshes the shipped links in the agents and documentation indexes without
 replacing local entries or prose. It preserves machine-specific bundle files,
 logs and existing files in `scripts/`, and seeds missing template files.[^init]
@@ -248,29 +250,18 @@ logs and existing files in `scripts/`, and seeds missing template files.[^init]
 
 If an existing bundle still declares 0.2, migrate its root
 `bundle/index.md` and content to 0.3 rather than overwriting the index, then
-run `kb validate`. Every bundle must retain `documentation/deprecations/index.md`.
-`--update` seeds this section and adds its link to the documentation index.[^init]
+run `kb validate`.[^init]
 Review older project-owned pages (for example `getting-started.md`,
 `interactive-agents.md` or `sysop-remote.md`) and index prose for retired
 `sysop --sudo`, `--no-continue` or agent-server instructions. Replace active
 directions with the [operator handoff](sysop.md#terminal-confirmation); keep
 historical records clearly labeled. The update does not edit these pages.
 
-The [okn integration](deprecations/okn.md) is retired. Replace registry keys with
-bundle directory paths, and replace old search commands with `kb scan` followed
-by selected file reads. The scanner provides inventories and trust metadata,
-not ranked, token-budgeted snippets or link expansion. `kb scan --json` uses
-`.concepts[]`, not the former `.sources[]`. The package does not uninstall
-separately installed `okn` binaries, remove registries or stop viewer services.
-
-The package ships no OpenCode configuration, agent rules or sysop systemd
-units. Upgrading removes the retired files from the installed package
-payload. Existing project copies (`opencode.jsonc` and
-`bundle/agents/opencode.md`) are not automatically deleted, because they may
-contain local changes. Review and remove those obsolete copies and their index
-links when migrating. Likewise, an already-installed machine service must be
-retired with the reviewed undo of its installation script; package installation
-does not stop services or remove files from `/etc`.
+Pages of retired tools are no longer shipped. `--update` does not delete the
+copies in a project (`documentation/okn.md`, `documentation/deprecations/`,
+`agents/opencode.md`, `opencode.jsonc`), because other pages may link to them.
+Remove them and their links when you migrate. Package installation does not stop
+services or uninstall other tools.
 
 Existing agent sessions are not converted. Start with `sysop --new` after
 migration. Keep the ledger and logs while an undo may be needed; an old run can
@@ -316,7 +307,7 @@ Debian 11–13 or Ubuntu 20.04–24.04.
 
 # Documented in
 
-[sysop](sysop.md), [kb](kb.md), [Deprecations](deprecations/index.md)
+[sysop](sysop.md), [kb](kb.md)
 
 [^wrapper]: The sysop wrapper's caller-owned Pi runs, configuration, session handling and agent-side privilege restrictions.
 [^init]: The sysop-init managed/seed copy rules, git setup and tool checks.

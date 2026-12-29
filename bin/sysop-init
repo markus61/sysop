@@ -5,7 +5,8 @@
 # Usage:
 #   sysop-init [DIR]            create DIR (default $SYSOP_PATH, else ~/src/localhost)
 #   sysop-init --update [DIR]   refresh the files that belong to the package
-#   sysop-init --no-agent ...   leave out AGENTS.md, INIT.md and bundle/agents/
+#   sysop-init --no-agent ...   leave out AGENTS.md, INIT.md, bundle/agents/ and the
+#                               install and sysop pages
 #   sysop-init --no-git ...     do not touch git at all
 #
 # The repository tracks only bundle/ and scripts/; .gitignore excludes the rest.
@@ -13,10 +14,9 @@
 # installed, which is where Pi runs. A remote does not need them.
 #
 # Managed files, copied again by --update (review bundle/ with git diff):
-#   AGENTS.md, INIT.md, .githooks/pre-commit, bundle/agents/sysop.md,
-#   bundle/documentation/{install,sysop,kb}.md and the shipped deprecation
-#   records. --update also refreshes shipped links in the agents and
-#   documentation indexes. Other files are written once and never overwritten.
+#   AGENTS.md, INIT.md, the hooks in .githooks/, bundle/agents/sysop.md,
+#   bundle/documentation/{install,sysop,kb}.md. --update also refreshes shipped
+#   links in the agents and documentation indexes. Other files are written once and never overwritten.
 set -euo pipefail
 
 here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
@@ -113,7 +113,9 @@ while IFS= read -r -d '' file; do
         *) put "$file" "$target/$rel" managed ;;
     esac
 done < <(find "$share/project" -type f -print0 | sort -z)
-[[ -x $target/.githooks/pre-commit ]] || chmod +x "$target/.githooks/pre-commit"
+for hook in pre-commit prepare-commit-msg; do
+    [[ -x $target/.githooks/$hook ]] || chmod +x "$target/.githooks/$hook"
+done
 if [[ $agent == true ]]; then
     for rel in AGENTS.md INIT.md; do put "$agent_share/project/$rel" "$target/$rel" managed; done
     [[ -e $target/CLAUDE.md || -L $target/CLAUDE.md ]] || ln -s AGENTS.md "$target/CLAUDE.md"
@@ -123,11 +125,13 @@ put_bundle() {
     local source=$1 file rel kind
     while IFS= read -r -d '' file; do
         rel="${file#"$source/"}"
+        # The agent package only adds lines to this index, see below.
+        [[ $source == "$share/bundle" || $rel != documentation/index.md ]] || continue
         case "$rel" in
             agents/index.md|documentation/index.md)
                 if [[ $update == true && -f $target/bundle/$rel && ! -L $target/bundle/$rel ]]; then continue; fi
                 kind=seed ;;
-            agents/sysop.md|documentation/install.md|documentation/sysop.md|documentation/kb.md|documentation/deprecations/opencode.md|documentation/deprecations/okn.md) kind=managed ;;
+            agents/sysop.md|documentation/install.md|documentation/sysop.md|documentation/kb.md) kind=managed ;;
             *) kind=seed ;;
         esac
         put "$file" "$target/bundle/$rel" "$kind"
@@ -172,9 +176,14 @@ refresh_index_links() {
     rm -f "$new"
 }
 
-if [[ $update == true ]]; then
-    refresh_index_links "$share/bundle/documentation/index.md" "$target/bundle/documentation/index.md"
-    [[ $agent == false ]] || refresh_index_links "$agent_share/bundle/agents/index.md" "$target/bundle/agents/index.md"
+docs_index="$target/bundle/documentation/index.md"
+[[ $update == false ]] || refresh_index_links "$share/bundle/documentation/index.md" "$docs_index"
+if [[ $agent == true ]]; then
+    # Also without --update: a new project needs the links to the agent's pages.
+    if [[ $update == true ]] || ! grep -qF '(install.md)' "$docs_index"; then
+        refresh_index_links "$agent_share/bundle/documentation/index.md" "$docs_index"
+    fi
+    [[ $update == false ]] || refresh_index_links "$agent_share/bundle/agents/index.md" "$target/bundle/agents/index.md"
 fi
 
 echo "== $created created, $refreshed refreshed, $kept unchanged, $differs differ, $protected protected"

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Record which Pi session made a commit. Pi sets PI_SESSION_ID for the commands
+# of its agent; commits made by a person in a terminal have none.
+set -euo pipefail
+[[ ${PI_SESSION_ID:-} =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$ ]] || exit 0
+git interpret-trailers --in-place --if-exists addIfDifferent --trailer "Pi-Session: $PI_SESSION_ID" "$1"

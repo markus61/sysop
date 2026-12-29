@@ -33,8 +33,7 @@ System docs live in `bundle/` (OKF 0.3). `OKF_BUNDLE` is a directory path, never
 3. **Verify:** Open only the relevant concepts directly with your read tool; inventory metadata is for discovery, not verification. When answering from the bundle, follow `okf-consume` if available. Cite the supporting concepts and report their provenance, trust tier, lifecycle status and freshness.
 4. Scripts are not in the bundle. They live in the `scripts/` directory of this repository, outside `bundle/` (path in `users/<login>.md`), and are documented in `bundle/resolutions/` as concepts of `type: Resolution`. Discover only those with `kb resolutions "<text>"` or `kb scan --type Resolution --grep "<text>"`; there is no token budget. Open a script file only when running or changing it. Explanations for the human reader (the `sysop` wrapper, reference copies of other scripts) are `type: Documentation` in `bundle/documentation/`.
 5. Findings (something wrong, risky or worth a decision) are concepts of `type: Finding` in `bundle/findings/`. State (`open`, `accepted`, `resolved`) and severity (`high`, `medium`, `low`) are tags. List them with `kb findings [tag ...]`, e.g. `kb findings open high`. Discovery does not implicitly hide resolved findings; select `open` or `resolved` tags explicitly. To close one, change its state tag and write its Resolution section. `resolved` always links the resolution that fixed it (`/resolutions/<name>.md`), and that resolution links the finding back. `accepted` gives the reason. `kb check` rejects a resolved finding without that link in both directions.
-6. Every bundle must retain `bundle/documentation/deprecations/index.md`, linked from the documentation index, even if there are no deprecated tools. Check it before adopting or reinstalling tooling. Record each deprecated tool or workflow there with its replacement when known, remaining dependencies and migration caveats; preserve historical definitions and verification history. OpenCode and `okn` are deprecated; sysop no longer invokes or requires `okn`.
-7. Use `bundle/log.md` only for history questions.
+6. Use `bundle/log.md` only for history questions.
 
 Use `kb scan --json` only for scripting (metadata in `.concepts[]`). The old search commands `find`, `explore`, `sources`, `json` and `text` are retired; do not use their flags or `.sources[]` schema.
 
@@ -85,6 +84,6 @@ output, exit status, and a read-only record: `/etc` commit before and after, unc
 
 ## This git repository
 
-Commit user-verified changes to the bundle. The repository tracks only `bundle/` and `scripts/`; `sysop-init` sets that up and enables `kb check` before each commit. Scripts live in `scripts/` of this same repository: commit user-verified scripts there, never into `bundle/`.
+Commit user-verified changes to the bundle. The repository tracks only `bundle/` and `scripts/`; `sysop-init` sets that up and enables `kb check` before each commit. A hook adds the trailer `Pi-Session: <id>` from `$PI_SESSION_ID`, so commit from your bash tool and never remove or invent that line. To find the session behind a change, use `git log --grep "Pi-Session: <id>"`. Scripts live in `scripts/` of this same repository: commit user-verified scripts there, never into `bundle/`.
 
 Only the directory containing this file is the repository: run `git` from there, never `git -C ~`. `/etc` is tracked separately by etckeeper and needs root.

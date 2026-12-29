@@ -199,6 +199,10 @@ exec "$2" -c "$runner" "${{@:5}}"
     assert events.stat().st_mode & 0o777 == 0o700
     assert all(path.stat().st_mode & 0o777 == 0o600 for path in events.iterdir())
 
+    bodies = git("log", "-3", "--format=%s|%(trailers:key=Pi-Session,valueonly)").split("\n")
+    assert "sysop-sudo: demo run 1 (exit 3)|pi-one" in bodies, bodies
+    assert "sysop-sudo: demo (confirmed on target)|pi-one" in bodies, bodies
+
     # A follower gets exactly its own session's results, including those that
     # were waiting, and only an acknowledgement removes one.
     foreign = json.loads(next(events.glob("*.json")).read_text()) | {"run_id": "foreign", "session_id": "pi-two"}

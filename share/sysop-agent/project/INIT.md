@@ -73,8 +73,7 @@ kb scan --json                                  # uses the bundled OKF scanner
   and the bundled `okf-generate` validator. Discovery uses the bundled
   `okf-consume` scanner (`OKF_SCANNER` overrides its path); `kb findings` uses
   `jq`. `kb` must be on the caller's PATH; see `bundle/documentation/install.md`
-  and `bundle/documentation/kb.md`. `okn` is retired and must not be installed
-  as a sysop prerequisite.
+  and `bundle/documentation/kb.md`.
 - `etckeeper` missing, or `/etc` not tracked (`test -d /etc/.git` fails, and
   note that `/etc/.git` is root-only, so use `etckeeper vcs status` only if it
   works without root): record it, and write a root script in step 5 that
@@ -156,11 +155,6 @@ Notes:
   **finding**. Write it down with its evidence, but fix nothing now.
 
 ## Step 3: Write the bundle
-
-Every bundle must include `bundle/documentation/deprecations/index.md`, linked
-from `bundle/documentation/index.md`. Preserve this section even when empty.
-Retain the OpenCode and `okn` deprecation records. sysop no longer invokes
-`okn`; do not infer that a separately installed copy or old service was removed.
 
 Use OKF 0.3 and the existing files as the style guide. Every concept file has
 this frontmatter:

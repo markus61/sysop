@@ -12,15 +12,12 @@ sources:
   - id: scanner
     resource: "okf-consume skill scripts/scan.py and SKILL.md"
     title: OKF consumer discovery and trust rules
-  - id: install
-    resource: /documentation/install.md
-    title: sysop installation requirements
 ---
 
 # Overview
 
 `kb` is a filesystem reader and adapter to the OKF skills, installed once at
-`$PREFIX/bin/kb` alongside `sysop`. It does not need `okn`, a bundle registry or
+`$PREFIX/bin/kb`. It does not need a bundle registry or
 a search engine. Discover concepts, inspect relevant indexes, then read only
 the selected documents.[^kb-help][^scanner]
 
@@ -70,7 +67,7 @@ kb read system/security.md
 Reads and `kb check` do not require the scanner; `kb check` needs the validator. Discovery needs Python 3.9+,
 PyYAML and the scanner; `kb findings` also uses `jq`. Validation needs the
 validator. Missing scripts produce actionable errors rather than falling back
-to legacy tools. Use an absolute `OKF_BUNDLE` to work from any directory.[^kb-help][^install]
+to legacy tools. Use an absolute `OKF_BUNDLE` to work from any directory.[^kb-help]
 
 # Migration
 
@@ -81,9 +78,7 @@ its `.concepts[]` metadata, not the former search `.sources[]` schema.
 `kb resolutions` no longer accepts a budget. Bundle registry keys are not
 supported: replace `OKF_BUNDLE=localhost` with the actual directory path.[^kb-help]
 
-The deprecated [okn integration](deprecations/okn.md) is not needed.
-Every bundle retains the [deprecations section](deprecations/index.md).
-The package refreshes this guide with `sysop-init --update`.[^install]
+The package refreshes this guide with `sysop-init --update`.
 
 # Verify
 
@@ -97,4 +92,3 @@ kb check
 
 [^kb-help]: `bin/kb` implementation and `kb help` in this package.
 [^scanner]: `okf-consume/SKILL.md`, `references/trust.md` and `scripts/scan.py` in the installed consumer skill.
-[^install]: [Installation requirements and skill configuration](install.md).

@@ -476,13 +476,15 @@ class Project:
         self.sync_state()
         return 0
 
-    def commit(self, head, tree, paths, message):
+    def commit(self, head, tree, paths, message, sid):
         if self.head() != head:
             raise RunError("HEAD changed; retry with a new confirmation")
         if tree == git(self.top, "rev-parse", f"{head}^{{tree}}").decode().strip():
             return head
         self.clean_index(paths)
-        commit = git(self.top, "commit-tree", tree, "-p", head, "-m", message).decode().strip()
+        commit = git(self.top, "commit-tree", tree, "-p", head, "-m", message,
+                     # The same trailer as .githooks/prepare-commit-msg, which commit-tree skips.
+                     *(["-m", f"Pi-Session: {sid}"] if sid else [])).decode().strip()
         git(self.top, "update-ref", "-m", message, "HEAD", commit, head)
         git(self.top, "reset", "-q", commit, "--", *paths)
         return commit
@@ -625,7 +627,7 @@ class Project:
 
         if not confirm(host, script, action, count if count is not None else "unavailable", result_to, details, review):
             raise RunError("declined; nothing was run")
-        commit = self.commit(head, tree, paths, f"sysop-sudo: {script} (confirmed on target)") if paths else tree
+        commit = self.commit(head, tree, paths, f"sysop-sudo: {script} (confirmed on target)", sid) if paths else tree
         blob = git(self.top, "rev-parse", f"{commit}:{(self.prefix / script).as_posix()}").decode().strip()
         stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex
         logs = self.state / "runs"
@@ -694,7 +696,8 @@ class Project:
                         current = commit
                         self.clean_index([rel_concept])
                         counted = self.pin(current, temp / "count-index", [rel_concept])
-                        self.commit(current, counted, [rel_concept], f"sysop-sudo: {name} run {count} (exit {status})")
+                        self.commit(current, counted, [rel_concept], f"sysop-sudo: {name} run {count} (exit {status})",
+                                    record[6] if action == "apply" and record[6] != "-" else None)
                 except (OSError, RunError, sp.CalledProcessError, UnicodeError) as exc:
                     note(f"could not record count in resolution: {exc}")
         if result_sid:

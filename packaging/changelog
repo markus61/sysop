@@ -1,3 +1,15 @@
+sysop (0.3.1) unstable; urgency=medium
+
+  * Commits in a machine project name the Pi session behind them in a
+    Pi-Session trailer: a hook adds it to the agent's commits, sysop-sudo adds
+    the SESSION_ID of the script.
+  * Move the install and sysop pages to sysop-agent. Other machines only get
+    the kb page.
+  * Remove the pages of retired tools and the deprecations section. Existing
+    copies in projects are not deleted.
+
+ -- sysop maintainers <root@localhost>  Tue, 29 Dec 2026 11:54:06 +0100
+
 sysop (0.3.0) unstable; urgency=medium
 
   * Split by role: sysop-bundle is for every machine and no longer contains
