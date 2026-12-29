@@ -69,7 +69,14 @@ class Outbox:
         """Results not returned before. A result file never changes."""
         names = {path.name: path for path in self.path.glob("*.json")}
         self.known = {name: None for name in self.known if name in names}
-        for name in sorted(names.keys() - self.known.keys()):
+
+        def queued(name):  # run IDs only order results by the second
+            try:
+                return names[name].stat().st_mtime_ns, name
+            except OSError:
+                return 0, name
+
+        for name in sorted(names.keys() - self.known.keys(), key=queued):
             try:
                 event = load(names[name])
             except FileNotFoundError:

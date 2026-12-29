@@ -26,6 +26,8 @@ def terminal(env, args=(), answer=b"yes\n", before=None, prefix=()):
     command = list(prefix) + CLI + list(args)
     pid, fd = pty.fork()
     if pid == 0:
+        # Background jobs of a shell start with Ctrl-C ignored.
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
         os.execvpe(command[0], command, env)
     data = b""
     sent = False
@@ -62,6 +64,8 @@ def dialog(env, args, *steps, typeahead=b""):
     """Each step waits for terminal text or a file, then sends keys or calls f(pid)."""
     pid, fd = pty.fork()
     if pid == 0:
+        # Background jobs of a shell start with Ctrl-C ignored.
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
         os.execvpe(CLI[0], CLI + list(args), env)
     data = b""
     position = 0
@@ -162,7 +166,7 @@ exec "$2" -c "$runner" "${{@:5}}"
     assert "demo  [undo: demo.undo]" in listed, listed
     no_tty = sp.run(CLI + ["demo"], input="yes\n", env=env, text=True, capture_output=True)
     assert no_tty.returncode and "requires terminal" in no_tty.stderr and not calls.exists(), no_tty
-    status, summary = terminal(env, ("demo",), prefix=("setpriv", "--no-new-privs", "--"))
+    status, summary = terminal(dict(env, FIXTURE_CHECK_PRIVILEGES="1"), ("demo",), prefix=("setpriv", "--no-new-privs", "--"))
     assert status and "privilege gain is disabled" in summary and "[y/N]" not in summary, summary
     assert git("rev-parse", "HEAD") == head and not calls.exists()
     status, summary = terminal(env, answer=b"\n")
@@ -221,6 +225,21 @@ exec "$2" -c "$runner" "${{@:5}}"
         while not condition():
             assert time.monotonic() < deadline, "timed out"
             time.sleep(0.05)
+
+    # Results are handed over in the order they were queued, not by run ID.
+    for index, name in enumerate(("zz-early", "aa-late")):
+        early = foreign | {"run_id": name, "session_id": "pi-order"}
+        (events / f"{name}.json").write_text(json.dumps(early))
+        (events / f"{name}.json").chmod(0o600)
+        os.utime(events / f"{name}.json", ns=(0, 10**18 + index))
+    ordered = follow("pi-order")
+    receive(ordered, "hello")
+    receive(ordered, "listening")
+    assert [receive(ordered, "result")["event"]["run_id"] for _ in range(2)] == ["zz-early", "aa-late"]
+    for name in ("zz-early", "aa-late"):
+        ack(ordered, name)
+    wait_for(lambda: not (events / "aa-late.json").exists())
+    ordered.communicate()
 
     listed = sp.check_output([str(RESULTS), "--list"], env=env, text=True, stderr=sp.DEVNULL)
     assert len(listed.splitlines()) == 3 and "session pi-two" in listed, listed

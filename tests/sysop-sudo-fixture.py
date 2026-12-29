@@ -6,6 +6,7 @@ replace its constants in-process instead.
 """
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
+import io
 import os
 from pathlib import Path
 import sys
@@ -21,5 +22,10 @@ runner.ETC = os.environ.get("FIXTURE_ETC", "/nonexistent/fixture-etc")
 if os.getuid() == 0:
     # In root CI, bypass only the normal-user precondition.
     os.geteuid = lambda: 1000
+if "FIXTURE_CHECK_PRIVILEGES" not in os.environ:
+    # The suite may itself run under no_new_privs (e.g. from an agent). The
+    # fake sudo does not mind; only the test of that refusal needs the check.
+    runner.open = lambda name, *args, **options: (
+        io.StringIO("") if name == "/proc/self/status" else open(name, *args, **options))
 sys.argv[0] = path
 sys.exit(runner.main())
