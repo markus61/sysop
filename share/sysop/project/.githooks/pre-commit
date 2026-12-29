@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Validate the OKF bundle before every commit.
+# Validate the OKF bundle and its links before every commit.
 set -euo pipefail
-cd "$(dirname "$0")/.."
-make --no-print-directory check
+OKF_BUNDLE="$(cd "$(dirname "$0")/.." && pwd)/bundle" exec kb check

@@ -1,3 +1,18 @@
+sysop (0.3.0) unstable; urgency=medium
+
+  * Split by role: sysop-bundle is for every machine and no longer contains
+    the sysop wrapper, AGENTS.md, INIT.md or agent rules. These are in
+    sysop-agent, which now depends on sysop-bundle.
+  * Projects track only bundle/ and scripts/ in git. sysop-init writes the
+    .gitignore, creates the repository and a repository-local git identity if
+    there is none, and --update stops tracking other files but keeps them.
+  * sysop-init defaults to $SYSOP_PATH and no longer writes ~/.config/sysop.
+  * sysop-agent-install updates Pi to the latest stable release.
+  * kb check also validates the bundle and replaces the project Makefile.
+  * Remove the historical okn page; the deprecation record stays.
+
+ -- sysop maintainers <root@localhost>  Tue, 29 Dec 2026 11:46:27 +0100
+
 sysop (0.2.14) unstable; urgency=medium
 
   * Hand queued results to Pi in the order they were queued, also when several

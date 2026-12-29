@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
-# Create or refresh a sysop project: the git repository for one machine with
-# AGENTS.md, INIT.md, scripts/ and the OKF bundle that agents read.
+# Create or refresh the sysop project of this machine: bundle/ (what is known
+# about it) and scripts/ (its root scripts) in a git repository of its own.
 #
 # Usage:
-#   sysop-init [DIR]                create DIR (default ~/src/localhost); never overwrites
-#   sysop-init --update [DIR]       refresh the files that belong to the package
-#   sysop-init --no-register ...    do not touch ~/.config/sysop/project
-#   sysop-init --no-git ...         do not run git init, commit, or set the hooks path
+#   sysop-init [DIR]            create DIR (default $SYSOP_PATH, else ~/src/localhost)
+#   sysop-init --update [DIR]   refresh the files that belong to the package
+#   sysop-init --no-agent ...   leave out AGENTS.md, INIT.md and bundle/agents/
+#   sysop-init --no-git ...     do not touch git at all
 #
-# Managed files, copied again by --update (review the result with git diff):
-#   AGENTS.md, INIT.md, Makefile, .githooks/, bundle/agents/sysop.md,
-#   bundle/documentation/install.md,
-#   bundle/documentation/sysop.md, bundle/documentation/kb.md,
-#   bundle/documentation/okn.md and the shipped deprecation records.
-# --update also refreshes shipped links in the agents and documentation indexes.
-# kb is installed with sysop, not copied into the project.
-# Other bundle files and scripts/ are seeded once and never overwritten.
+# The repository tracks only bundle/ and scripts/; .gitignore excludes the rest.
+# Agent instructions are written only where the sysop-agent package is
+# installed, which is where Pi runs. A remote does not need them.
+#
+# Managed files, copied again by --update (review bundle/ with git diff):
+#   AGENTS.md, INIT.md, .githooks/pre-commit, bundle/agents/sysop.md,
+#   bundle/documentation/{install,sysop,kb}.md and the shipped deprecation
+#   records. --update also refreshes shipped links in the agents and
+#   documentation indexes. Other files are written once and never overwritten.
 set -euo pipefail
 
 here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
@@ -23,13 +24,16 @@ share="$here/../share/sysop-package"
 [[ -d $share ]] || share="$here/../share/sysop"
 share="${SYSOP_SHARE:-$share}"
 [[ -d $share/project ]] || { echo "sysop-init: package data not found: $share" >&2; exit 1; }
+agent_share="$here/../share/sysop-agent"
 version="$(cat "$share/VERSION" 2>/dev/null || echo unknown)"
 
-update=false register=true use_git=true target=""
+update=false use_git=true agent=false target=""
+[[ ! -d $agent_share/project ]] || agent=true
 while (( $# )); do
     case "$1" in
         --update) update=true ;;
-        --no-register) register=false ;;
+        --no-agent) agent=false ;;
+        --no-register) ;;  # accepted for old callers; nothing is registered any more
         --no-git) use_git=false ;;
         -h|--help) sed -n '2,/^set -e/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
         -*) echo "sysop-init: unknown option: $1" >&2; exit 64 ;;
@@ -37,23 +41,30 @@ while (( $# )); do
     esac
     shift
 done
-target="${target:-$HOME/src/localhost}"
-if [[ $update == true && ! -f $target/AGENTS.md ]]; then
-    echo "sysop-init: $target is not a sysop project (no AGENTS.md). Run without --update first." >&2
+target="${target:-${SYSOP_PATH:-$HOME/src/localhost}}"
+if [[ $update == true && ! -d $target/bundle ]]; then
+    echo "sysop-init: $target is not a sysop project (no bundle/). Run without --update first." >&2
     exit 1
 fi
-mkdir -p "$target"
+if ! mkdir -p "$target" 2>/dev/null || [[ ! -w $target ]]; then
+    echo "sysop-init: cannot write to $target. Create it for your user first:" >&2
+    printf '  sudo install -d -o %q -g %q %q\n' "$(id -un)" "$(id -gn)" "$target" >&2
+    exit 1
+fi
 target="$(cd "$target" && pwd)"
 
 sysop_bin="$here/sysop"
-[[ -x $sysop_bin ]] || sysop_bin="$(command -v sysop || echo "$HOME/.local/bin/sysop")"
 
 subst() {
     sed -e "s|@SCRIPTS_DIR@|$target/scripts|g" \
         -e "s|@SYSOP_BIN@|$sysop_bin|g" \
         -e "s|@VERSION@|$version|g" \
         -e "s|@DATE@|$(date +%F)|g" \
-        -e "s|@STAMP@|$(date -u +%Y-%m-%dT%H:%M:%SZ)|g"
+        -e "s|@STAMP@|$(date -u +%Y-%m-%dT%H:%M:%SZ)|g" |
+        if [[ $agent == true ]]; then cat; else
+            # No agents/ here, so no links to it in the router.
+            sed -e '/^\* \[Agents\](agents\/)/d' -e 's/, and your file in \[Agents\](agents\/) if `AI_AGENT` is set//'
+        fi
 }
 
 created=0 refreshed=0 kept=0 differs=0 protected=0
@@ -103,19 +114,27 @@ while IFS= read -r -d '' file; do
     esac
 done < <(find "$share/project" -type f -print0 | sort -z)
 [[ -x $target/.githooks/pre-commit ]] || chmod +x "$target/.githooks/pre-commit"
-[[ -e $target/CLAUDE.md || -L $target/CLAUDE.md ]] || ln -s AGENTS.md "$target/CLAUDE.md"
+if [[ $agent == true ]]; then
+    for rel in AGENTS.md INIT.md; do put "$agent_share/project/$rel" "$target/$rel" managed; done
+    [[ -e $target/CLAUDE.md || -L $target/CLAUDE.md ]] || ln -s AGENTS.md "$target/CLAUDE.md"
+fi
 
-while IFS= read -r -d '' file; do
-    rel="${file#"$share/bundle/"}"
-    case "$rel" in
-        agents/index.md|documentation/index.md)
-            if [[ $update == true && -f $target/bundle/$rel && ! -L $target/bundle/$rel ]]; then continue; fi
-            kind=seed ;;
-        agents/sysop.md|documentation/install.md|documentation/sysop.md|documentation/kb.md|documentation/okn.md|documentation/deprecations/opencode.md|documentation/deprecations/okn.md) kind=managed ;;
-        *) kind=seed ;;
-    esac
-    put "$file" "$target/bundle/$rel" "$kind"
-done < <(find "$share/bundle" -type f -print0 | sort -z)
+put_bundle() {
+    local source=$1 file rel kind
+    while IFS= read -r -d '' file; do
+        rel="${file#"$source/"}"
+        case "$rel" in
+            agents/index.md|documentation/index.md)
+                if [[ $update == true && -f $target/bundle/$rel && ! -L $target/bundle/$rel ]]; then continue; fi
+                kind=seed ;;
+            agents/sysop.md|documentation/install.md|documentation/sysop.md|documentation/kb.md|documentation/deprecations/opencode.md|documentation/deprecations/okn.md) kind=managed ;;
+            *) kind=seed ;;
+        esac
+        put "$file" "$target/bundle/$rel" "$kind"
+    done < <(find "$source" -type f -print0 | sort -z)
+}
+put_bundle "$share/bundle"
+[[ $agent == false ]] || put_bundle "$agent_share/bundle"
 
 # Refresh the shipped bullets by their link target without replacing the
 # surrounding project text or removing local links.
@@ -154,47 +173,65 @@ refresh_index_links() {
 }
 
 if [[ $update == true ]]; then
-    for rel in agents/index.md documentation/index.md; do
-        refresh_index_links "$share/bundle/$rel" "$target/bundle/$rel"
-    done
+    refresh_index_links "$share/bundle/documentation/index.md" "$target/bundle/documentation/index.md"
+    [[ $agent == false ]] || refresh_index_links "$agent_share/bundle/agents/index.md" "$target/bundle/agents/index.md"
 fi
 
 echo "== $created created, $refreshed refreshed, $kept unchanged, $differs differ, $protected protected"
 
 if [[ $use_git == true ]]; then
-    [[ -d $target/.git ]] || { git init -q "$target"; echo "git init  $target"; }
-    git -C "$target" config core.hooksPath .githooks
-    if [[ $update == false ]] && ! git -C "$target" rev-parse --verify -q HEAD >/dev/null; then
-        git -C "$target" add -A
-        if git -C "$target" commit -q -m "Initialize from sysop $version"; then
+    git=(git -C "$target")
+    [[ -e $target/.git ]] || { git init -q "$target"; echo "git init  $target"; }
+
+    # Track nothing but bundle/ and scripts/. The file ignores itself. Lines
+    # somebody added stay, after ours.
+    new="$(mktemp)"
+    ours=("# Written by sysop-init: only bundle/ and scripts/ belong in this repository." '/*' '!/bundle/' '!/scripts/')
+    printf '%s\n' "${ours[@]}" > "$new"
+    if [[ -f $target/.gitignore ]]; then
+        grep -vxFf <(printf '%s\n' "${ours[@]}") "$target/.gitignore" >> "$new" || true
+    fi
+    if ! cmp -s "$new" "$target/.gitignore"; then
+        install -m 644 "$new" "$target/.gitignore"
+        echo "wrote     $target/.gitignore"
+    fi
+    rm -f "$new"
+    "${git[@]}" config core.hooksPath .githooks
+
+    # sysop-sudo commits as this user, so a fresh machine needs an identity.
+    # Set it in this repository only.
+    "${git[@]}" config user.name >/dev/null || "${git[@]}" config user.name "$(id -un)"
+    "${git[@]}" config user.email >/dev/null || "${git[@]}" config user.email "$(id -un)@$(uname -n)"
+
+    if ! "${git[@]}" rev-parse --verify -q HEAD >/dev/null; then
+        "${git[@]}" add -A
+        if "${git[@]}" commit -q -m "Initialize from sysop $version"; then
             echo "committed initial import in $target"
         else
-            echo "note: could not commit (check Git identity and the make check output, then commit)"
+            echo "note: could not commit (check the kb check output above, then commit)"
+        fi
+    elif [[ $update == true ]]; then
+        # Older versions tracked package files too. Keep them on disk.
+        mapfile -d '' -t extra < <("${git[@]}" ls-files -z --cached --ignored --exclude-standard)
+        if (( ${#extra[@]} )); then
+            "${git[@]}" rm -q --cached -- "${extra[@]}"
+            echo "no longer tracked (the files stay on disk, older versions in the git history):"
+            printf '  %s\n' "${extra[@]}"
+            echo "Review with git status, then: git -C $(printf %q "$target") commit -m 'Track only bundle and scripts'"
         fi
     fi
 fi
 
-if [[ $register == true && $update == false ]]; then
-    config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/sysop"
-    if [[ ! -s $config_dir/project ]]; then
-        mkdir -p "$config_dir"
-        printf '%s\n' "$target" > "$config_dir/project"
-        echo "registered $target as the sysop project ($config_dir/project)"
-    elif [[ $(head -n 1 "$config_dir/project") != "$target" ]]; then
-        echo "note: $config_dir/project points to $(head -n 1 "$config_dir/project"); sysop uses that, or set SYSOP_PATH=$target"
-    fi
-fi
-
 missing=()
-for tool in git make jq kb python3 setpriv; do
+for tool in git jq kb python3; do
     command -v -- "$tool" >/dev/null || missing+=("$tool")
 done
 if (( ${#missing[@]} )); then
     echo "missing tools: ${missing[*]}"
 fi
-pi_bin="${PI_BIN:-pi}"
-command -v -- "$pi_bin" >/dev/null ||
-    echo "note: missing Pi executable: $pi_bin (not required on remotes; install Pi for local agent runs, or set PI_BIN)"
+if [[ $agent == true ]] && ! command -v -- "${PI_BIN:-pi}" >/dev/null; then
+    echo "note: missing Pi executable: ${PI_BIN:-pi} (install Pi, or set PI_BIN)"
+fi
 if command -v python3 >/dev/null && ! python3 -c 'import sys, yaml; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then
     echo "OKF validation needs Python 3.9+ with PyYAML (Debian: python3-yaml)"
 fi
@@ -205,15 +242,9 @@ scanner="${OKF_SCANNER:-$share/okf/scan.py}"
 [[ -r "$scanner" ]] ||
     echo "missing OKF scanner: $scanner (reinstall sysop-bundle or set OKF_SCANNER)"
 command -v etckeeper >/dev/null ||
-    echo "note: etckeeper is not installed. Root scripts commit /etc with it when present; INIT.md step 5 adds a script that installs it."
+    echo "note: etckeeper is not installed. Root scripts commit /etc with it when present."
 
-if [[ $update == false ]]; then
-    cat <<EOF
-
-Next:
-  cd $target
-  make check
-  SYSOP_PATH="$target" sysop "Follow INIT.md and document this machine"
-  # Pi and its credentials must be configured for your own account.
-EOF
+if [[ $update == false && $agent == true ]]; then
+    printf '\nNext, with Pi set up for your own account:\n'
+    printf '  SYSOP_PATH=%q sysop "Follow INIT.md and document this machine"\n' "$target"
 fi

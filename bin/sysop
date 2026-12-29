@@ -88,9 +88,7 @@ EOF
 die() { echo "sysop: $1" >&2; exit "${2:-1}"; }
 
 package_share() {
-  local share="$WRAPPER_BIN_DIR/../share/sysop-package"
-  [ -d "$share" ] || share="$WRAPPER_BIN_DIR/../share/sysop"
-  printf '%s\n' "${SYSOP_SHARE:-$share}"
+  printf '%s\n' "${SYSOP_SHARE:-$WRAPPER_BIN_DIR/../share/sysop-agent}"
 }
 
 # git runs in the scripts directory, so paths are relative to it. Object names
@@ -338,6 +336,7 @@ case "${1:-}" in
   --help|-h) usage; exit 0 ;;
   --version|-v)
     share="$(package_share)"
+    [ -r "$share/VERSION" ] || share="$WRAPPER_BIN_DIR/../share/sysop"  # checkout
     version=unknown
     [ ! -r "$share/VERSION" ] || IFS= read -r version < "$share/VERSION" || true
     printf 'sysop %s\n' "$version"

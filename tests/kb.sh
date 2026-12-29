@@ -98,7 +98,7 @@ grep -q 'closed.md' "$tmp/findings"
 kb scan --type Finding --current --json > "$tmp/scan"
 jq -e '.concepts | length == 3' "$tmp/scan" >/dev/null
 kb scan --grep 'body ONLY needle' --json | jq -e '.concepts | length == 1' >/dev/null
-kb scan --deprecated --json | jq -e '.concepts | length >= 3' >/dev/null
+kb scan --deprecated --json | jq -e '.concepts | length == 2' >/dev/null
 kb resolutions 'literal search' > "$tmp/resolutions"
 grep -q 'resolutions/firewall' "$tmp/resolutions"
 ! grep -q 'findings/open' "$tmp/resolutions"

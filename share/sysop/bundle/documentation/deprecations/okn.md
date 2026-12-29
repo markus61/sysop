@@ -25,7 +25,7 @@ Ranked, token-budgeted section search and link expansion are not replaced. `kb f
 
 # Remaining dependencies
 
-There are no remaining sysop dependencies on `okn`. This does not establish whether other applications on a machine still need it. The package does not uninstall a separately installed binary, delete its registry or stop old viewer services. Review those separately before removal. The [historical reference](../okn.md) is not current setup advice.[^replacement]
+There are no remaining sysop dependencies on `okn`. This does not establish whether other applications on a machine still need it. The package does not uninstall a separately installed binary, delete its registry or stop old viewer services. Review those separately before removal.[^replacement]
 
 [^decision]: User instruction: “currently opencode and okn tools are deprecated.”
 [^replacement]: [kb command contracts and migration](../kb.md).

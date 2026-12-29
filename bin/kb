@@ -31,7 +31,8 @@ Discover (okf-consume skill; inventories, not ranked or budgeted snippets):
 
 Maintenance:
   validate              Run the okf-generate validator.
-  check                 Check root script run counts and reciprocal finding/resolution links.
+  check                 Validate, then check root script run counts and reciprocal
+                        finding/resolution links. Run this before committing.
   help                  This text.
 
 Retired: find, explore, sources, json, text and search-specific flags/contracts.
@@ -157,6 +158,13 @@ check_links() {
     echo "kb check: script concepts and findings are linked"
 }
 
+validate() {
+    local root
+    [[ -r "$OKF_VALIDATOR" ]] || die "OKF validator not found or unreadable: $OKF_VALIDATOR (set OKF_VALIDATOR to its path)"
+    root="$(bundle_root)"
+    python3 -- "$OKF_VALIDATOR" "$root"
+}
+
 cmd="${1:-}"
 shift || true
 case "$cmd" in
@@ -199,13 +207,10 @@ case "$cmd" in
         ;;
     validate)
         [[ $# -eq 0 ]] || die "usage: kb validate"
-        validator="$OKF_VALIDATOR"
-        [[ -r "$validator" ]] || die "OKF validator not found or unreadable: $validator (set OKF_VALIDATOR to its path)"
-        root="$(bundle_root)"
-        exec python3 -- "$validator" "$root"
-        ;;
+        validate ;;
     check)
         [[ $# -eq 0 ]] || die "usage: kb check"
+        validate
         check_links ;;
     find|explore|sources|json|text)
         die "'$cmd' is retired: use kb scan --grep <text>, then kb read <path>. For scripts use kb scan --json (.concepts[], not .sources[]). Token budgets, ranked snippets and link expansion are no longer supported." ;;

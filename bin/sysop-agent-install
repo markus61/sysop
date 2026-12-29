@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Enable or update sysop-delivery for the calling Pi user. Never run with sudo.
+# Bring the calling user's Pi to the latest stable release and enable or update
+# sysop-delivery. Never run with sudo.
 set -euo pipefail
 
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-    echo 'Usage: sysop-agent-install (as your Pi user, without sudo; PI_BIN overrides pi)'
+    echo 'Usage: sysop-agent-install [--no-pi-update] (as your Pi user, without sudo; PI_BIN overrides pi)'
     exit 0
 fi
+update_pi=true
+if [[ ${1:-} == --no-pi-update ]]; then update_pi=false; shift; fi
 [[ $# == 0 ]] || { echo 'sysop-agent-install: unexpected arguments' >&2; exit 2; }
 [[ -z ${SUDO_USER:-} ]] || { echo 'sysop-agent-install: run as your Pi user, without sudo' >&2; exit 1; }
 pi_bin="${PI_BIN:-pi}"
@@ -14,11 +17,15 @@ pi_path="$(command -v -- "$pi_bin")" || {
     exit 1
 }
 [[ -f $pi_path && -x $pi_path ]] || { echo "sysop-agent-install: not a Pi executable: $pi_path" >&2; exit 1; }
-"$pi_path" --version
+if [[ $update_pi == true ]]; then
+    # Pi's own updater follows its stable channel. Offline is not a reason to
+    # leave the extension outdated.
+    "$pi_path" update --self ||
+        echo 'sysop-agent-install: WARNING: could not update Pi; run "pi update" later' >&2
+fi
+echo "Pi $("$pi_path" --version)"
 here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
-share="$here/../share/sysop-agent"
-[[ -f $share/pi/sysop-delivery.ts ]] || share="$here/../share/sysop"
-source="$share/pi/sysop-delivery.ts"
+source="$here/../share/sysop-agent/pi/sysop-delivery.ts"
 [[ -r $source ]] || { echo "sysop-agent-install: extension not found: $source" >&2; exit 1; }
 # Pi's conventional user extension directory; respect its agent-dir override.
 destination="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/extensions"

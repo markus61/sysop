@@ -57,8 +57,7 @@ check "every bundle has deprecation records and navigation" bash -c '
     test -f "$1/documentation/deprecations/index.md" &&
     grep -q "deprecations/" "$1/documentation/index.md" &&
     grep -qx "status: deprecated" "$1/documentation/deprecations/opencode.md" &&
-    grep -qx "status: deprecated" "$1/documentation/deprecations/okn.md" &&
-    grep -qx "status: deprecated" "$1/documentation/okn.md"
+    grep -qx "status: deprecated" "$1/documentation/deprecations/okn.md"
 ' _ "$project/bundle"
 mkdir -p "$tmp/pi tools"
 cp /bin/true "$tmp/pi tools/pi"
@@ -66,27 +65,50 @@ PI_BIN="$tmp/pi tools/pi" make -C "$root" doctor >"$tmp/doctor.log"
 check "doctor checks the configured Pi executable" grep -Fx "  ok       $tmp/pi tools/pi" "$tmp/doctor.log"
 PI_BIN="$tmp/missing-pi" "$root/bin/sysop-init" --no-register --no-git "$tmp/requirements" >"$tmp/requirements.log"
 check "sysop-init reports a missing configured Pi executable" grep -F "missing Pi executable: $tmp/missing-pi" "$tmp/requirements.log"
-check "install.md, kb.md and okn.md are in the bundle" test -f "$project/bundle/documentation/install.md" -a -f "$project/bundle/documentation/kb.md" -a -f "$project/bundle/documentation/okn.md"
+check "install.md and kb.md are in the bundle" test -f "$project/bundle/documentation/install.md" -a -f "$project/bundle/documentation/kb.md"
 check "CLAUDE.md links to AGENTS.md" test "$(readlink "$project/CLAUDE.md")" = AGENTS.md
 check "initial commit exists" bash -c "git -C '$project' log --oneline | grep -q ."
 check "hooks path is set" test "$(git -C "$project" config core.hooksPath)" = .githooks
 check "no unreplaced @PLACEHOLDER@ in the project" bash -c "! grep -rI -E '@(SCRIPTS_DIR|SYSOP_BIN|VERSION|DATE|STAMP)@' '$project' --exclude-dir=.git"
 check "agent rules reserve execution and confirmation for the operator" bash -c "grep -q 'An agent never invokes.*sysop-sudo' '$project/AGENTS.md' && grep -q 'confirms there' '$project/AGENTS.md'"
-check "project registered for sysop" test "$(head -n 1 "$XDG_CONFIG_HOME/sysop/project")" = "$project"
+check "no per-user registration" test ! -e "$XDG_CONFIG_HOME/sysop"
+tracked() { git -C "$1" ls-files | cut -d/ -f1 | sort -u | tr '\n' ' '; }
+check "the repository tracks only bundle/ and scripts/" test "$(tracked "$project")" = 'bundle scripts '
+check "untracked project files are ignored" test -z "$(git -C "$project" status --porcelain)"
+
+# A remote: bundle package only, no agent files, no global git identity.
+make -s -C "$root" install-bundle PREFIX="$tmp/remote" >/dev/null
+remote="$tmp/machine/project"
+env -u OKF_SCANNER -u OKF_VALIDATOR SYSOP_PATH="$remote" GIT_CONFIG_GLOBAL=/dev/null PATH="$tmp/remote/bin:/usr/bin:/bin" \
+    "$tmp/remote/bin/sysop-init" >"$tmp/remote.log" 2>&1 || cat "$tmp/remote.log"
+check "a remote project defaults to SYSOP_PATH with its own repository" test "$(git -C "$remote" rev-parse --show-toplevel)" = "$remote" -a "$(tracked "$remote")" = 'bundle scripts '
+check "a remote gets a local git identity and a first commit" bash -c 'git -C "$1" config --local user.email && git -C "$1" rev-parse HEAD' _ "$remote"
+check "a remote has no agent instructions" bash -c '! ls -d "$1"/{AGENTS.md,INIT.md,CLAUDE.md,Makefile,bundle/agents} 2>/dev/null | grep . && ! grep -rF "](agents/" "$1/bundle"' _ "$remote"
+check "a remote bundle has no broken links" bash -c 'OKF_BUNDLE="$1/bundle" kb check 2>&1 | grep -F " 0 warnings"' _ "$remote"
+
+# Before 0.3.0 the project tracked its package files too.
+old="$tmp/old-project"
+mkdir -p "$old/bundle" "$old/scripts" "$old/compose"
+cp -a "$project/bundle/." "$old/bundle/"
+echo old > "$old/Makefile"; echo stack > "$old/compose/app.yaml"; echo /www/ > "$old/.gitignore"
+git init -q "$old"; git -C "$old" add -A; git -C "$old" commit -qm old
+"$root/bin/sysop-init" --update "$old" >"$tmp/old.log" 2>&1
+check "--update stops tracking other files and lists them" bash -c 'test "$1" = "bundle " && grep -q "  compose/app.yaml" "$2"' _ "$(tracked "$old")" "$tmp/old.log"
+check "--update keeps those files and custom ignore rules" test "$(<"$old/compose/app.yaml")" = stack -a "$(tail -n 1 "$old/.gitignore")" = /www/
+check "--update leaves the commit to the owner" test "$(git -C "$old" log --format=%s)" = old
 
 check "new bundle declares OKF 0.3" grep -qx 'okf_version: "0.3"' "$project/bundle/index.md"
-check "make validate runs the OKF 0.3 validator" make -C "$project" validate
 check "kb validate accepts the new bundle by path" env OKF_BUNDLE="$project/bundle" kb validate
 cp -a "$project/bundle" "$tmp/invalid bundle"
 printf '%s\n' '## not-a-date' >> "$tmp/invalid bundle/log.md"
-check "make validate rejects invalid OKF" bash -c '
-    ! make -C "$1" validate BUNDLE="$2" >"$3" 2>&1 && grep -q "E005" "$3"
-' _ "$project" "$tmp/invalid bundle" "$tmp/invalid.log"
+check "kb check rejects invalid OKF" bash -c '
+    ! OKF_BUNDLE="$1" kb check >"$2" 2>&1 && grep -q "E005" "$2"
+' _ "$tmp/invalid bundle" "$tmp/invalid.log"
 check "kb validate rejects invalid OKF" bash -c '
     ! OKF_BUNDLE="$1" kb validate >"$2" 2>&1 && grep -q "E005" "$2"
 ' _ "$tmp/invalid bundle" "$tmp/invalid.log"
 
-check "make check passes in the new project" make -C "$project" check
+check "the commit hook passes in the new project" "$project/.githooks/pre-commit"
 check "kb context prints the stub" bash -c "cd '$project' && OKF_BUNDLE='$project/bundle' kb context 2>/dev/null | grep -q 'Not documented yet'"
 check "kb findings and resolutions work when empty" bash -c "cd '$project' && export OKF_BUNDLE='$project/bundle' && kb findings open && kb resolutions firewall"
 check "filesystem and scanner command contracts" bash "$root/tests/kb.sh"
@@ -161,7 +183,7 @@ touch "$tmp/prefix/share/sysop/systemd/sysop-opencode.service" \
       "$tmp/prefix/share/sysop/project/opencode.jsonc.in" \
       "$tmp/prefix/share/sysop/bundle/agents/opencode.md" \
       "$tmp/prefix/share/sysop/pi/sysop-approval.ts"
-make -C "$root" install PREFIX="$tmp/prefix" >"$tmp/install.log"
+make -C "$root" install install-agent PREFIX="$tmp/prefix" >"$tmp/install.log"
 check "install requests an owner-run project update" grep -Fq 'sysop-init" --update' "$tmp/install.log"
 check "Debian configure requests an owner-run project update" bash -o pipefail -c 'sh "$1" configure | grep -F "/usr/bin/sysop-init --update"' _ "$root/packaging/postinst-bundle"
 check "install puts kb in place" test -x "$tmp/prefix/bin/kb"
@@ -178,7 +200,7 @@ check "install removes retired OpenCode payloads and empty service directory" ba
 ' _ "$tmp/prefix/share/sysop"
 check "installed sysop-init finds its data" bash -c "'$tmp/prefix/bin/sysop-init' --update '$project' >/dev/null 2>&1"
 check "installed sysop reports its version" bash -c "'$tmp/prefix/bin/sysop' --version | grep -q '^sysop [0-9]'"
-make -C "$root" uninstall PREFIX="$tmp/prefix" >/dev/null
+make -C "$root" uninstall uninstall-agent PREFIX="$tmp/prefix" >/dev/null
 check "uninstall removes everything" test ! -e "$tmp/prefix/bin/sysop" -a ! -e "$tmp/prefix/bin/sysop-sudo" -a ! -e "$tmp/prefix/bin/sysop-results" -a ! -e "$tmp/prefix/bin/kb" -a ! -e "$tmp/prefix/share/sysop"
 
 # A default /usr/local installation must not overwrite the default machine project.
@@ -187,7 +209,7 @@ mkdir -p "$local_prefix/share/sysop" "$local_prefix/bin"
 printf '%s\n' 'local machine' >"$local_prefix/share/sysop/AGENTS.md"
 printf '%s\n' 'legacy launcher' >"$tmp/legacy-sysop"
 ln -s "$tmp/legacy-sysop" "$local_prefix/bin/sysop"
-make -C "$root" install PREFIX=/usr/local DESTDIR="$tmp/staging" >/dev/null
+make -C "$root" install install-agent PREFIX=/usr/local DESTDIR="$tmp/staging" >/dev/null
 check "local install puts both commands in /usr/local/bin" test -x "$local_prefix/bin/sysop" -a -x "$local_prefix/bin/sysop-sudo"
 check "local install replaces a stale launcher symlink without touching its target" test ! -L "$local_prefix/bin/sysop" -a "$(<"$tmp/legacy-sysop")" = 'legacy launcher'
 check "local install has separate templates and machine files" test -f "$local_prefix/share/sysop-package/VERSION" -a "$(<"$local_prefix/share/sysop/AGENTS.md")" = 'local machine'

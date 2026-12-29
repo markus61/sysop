@@ -1,8 +1,7 @@
 # INIT: document a machine from scratch
 
 You are an AI agent on a machine that has no (or foreign) system documentation.
-This repository (`AGENTS.md`, `Makefile`, `bundle/`) was copied or
-cloned here, and `kb` is installed on your PATH and the OKF consumer/generator skills are available. Scan this machine and build
+`sysop-init` created this project here, and `kb` is installed on your PATH and the OKF consumer/generator skills are available. Scan this machine and build
 the bundle that `AGENTS.md` expects. Read `AGENTS.md` first. It still applies
 to everything below.
 
@@ -62,7 +61,7 @@ Run and record each result. Stop and report if a required tool is missing.
 id -un; echo "AI_AGENT=${AI_AGENT:-}"           # who and which agent
 echo "SYSOP_PATH=${SYSOP_PATH:-} OKF_BUNDLE=${OKF_BUNDLE:-}"   # system-wide settings (step 5)
 grep -E '^(SYSOP_PATH|OKF_BUNDLE)=' /etc/environment   # same, as stored on disk
-command -v kb jq git make bash python3           # required for make check
+command -v kb jq git bash python3                # required for kb check
 python3 -c 'import yaml'                        # PyYAML for the OKF validator
 kb validate                                     # uses the bundled OKF validator
 command -v etckeeper                             # needed to track /etc (AGENTS.md)
@@ -70,7 +69,7 @@ git rev-parse --show-toplevel                    # must be this repository
 kb scan --json                                  # uses the bundled OKF scanner
 ```
 
-- `make check` requires `kb`, `git`, `make`, `bash`, Python 3.9+ with PyYAML,
+- `kb check` requires `kb`, `bash`, Python 3.9+ with PyYAML,
   and the bundled `okf-generate` validator. Discovery uses the bundled
   `okf-consume` scanner (`OKF_SCANNER` overrides its path); `kb findings` uses
   `jq`. `kb` must be on the caller's PATH; see `bundle/documentation/install.md`
@@ -83,7 +82,8 @@ kb scan --json                                  # uses the bundled OKF scanner
 - No bundle registration is needed. From the project root, `kb` defaults to
   `./bundle` unless `SYSOP_PATH` is set. Set `OKF_BUNDLE="$PWD/bundle"` explicitly
   when needed; registry keys such as `localhost` are not supported.
-- Enable validation on commit once per clone: `make hooks`.
+- `sysop-init` set up git to track only `bundle/` and `scripts/` and to run
+  `kb check` before each commit.
 - The scripts live in the `scripts/` directory of this repository (outside
   `bundle/`). `sysop-init` created it with a `README.md`. If it is missing, create it, add a
   short `README.md` from the rules in `AGENTS.md`, "Root privileges", and record
@@ -254,7 +254,7 @@ privileges") and `bundle/agents/sysop.md` describe:
 - A **system-wide settings script** `sysop-env` with a `.undo`, only if
   `/etc/environment` does not already hold the right values. `SYSOP_PATH` is the
   absolute path of this repository (`git rev-parse --show-toplevel`: it holds
-  `AGENTS.md`, `scripts/` and `bundle/`) and `OKF_BUNDLE` is `$SYSOP_PATH/bundle`.
+  `scripts/` and `bundle/`) and `OKF_BUNDLE` is `$SYSOP_PATH/bundle`.
   `sysop` and `kb` read them, so they work from any directory and for every
   user. The script runs from a snapshot, not from this repository, so write the
   two absolute paths into it as variables at the top. It keeps one marked
@@ -274,7 +274,7 @@ before writing the rest: finish steps 3 and 4 first, mark the gaps as
 
 ## Step 6: Finish
 
-1. `make check`. Fix every error. It must pass before you stop.
+1. `kb check`. Fix every error. It must pass before you stop.
 2. Add a `bundle/log.md` entry under today's date (`## YYYY-MM-DD`, newest
    first) with **Initialization**: which machine, which files were created,
    which were replaced or removed, the findings and the gaps still open.
@@ -298,7 +298,7 @@ before writing the rest: finish steps 3 and 4 first, mark the gaps as
 - `kb context` prints a correct machine file, a user file for the current
   login, and, if an agent file exists for `AI_AGENT`, that file.
 - Each fact in the bundle has a Verify command or is marked `draft`.
-- `make check` passes.
+- `kb check` passes.
 - `SYSOP_PATH` and `OKF_BUNDLE` are set system-wide (or the script that does it is waiting for the user's confirmation).
 - No application is documented, no secret or identifier was written, and
   nothing on the system was changed.

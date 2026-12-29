@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import delivery from "../share/sysop/pi/sysop-delivery.ts";
+import delivery from "../share/sysop-agent/pi/sysop-delivery.ts";
 
 const home = mkdtempSync("/tmp/sysop-pi-");
 const originalEnv = { ...process.env };

@@ -10,7 +10,7 @@ generated: { by: sysop-init/@VERSION@, at: @STAMP@ }
 # Overview
 
 Not documented yet. This file is the stub that `sysop-init` writes. An agent
-that finds it must run `INIT.md` (repository root) before any other work: it
+that finds it must follow `INIT.md` (sysop agent package) before any other work: it
 scans this machine read-only and replaces this file with the machine facts.
 
 # Verify

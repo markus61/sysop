@@ -8,5 +8,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["share/sysop/pi/*.ts"]
+  "include": ["share/sysop-agent/pi/*.ts"]
 }

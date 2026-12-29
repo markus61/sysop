@@ -67,7 +67,7 @@ check_policy() {
   # The runtime policy must contain the whole packaged section, including
   # the result workflow, but not neighboring sections or stale project text.
   local packaged supplied
-  packaged="$(awk '/^## Root privileges$/ { show=1; next } show && /^## / { exit } show' "$root/share/sysop/project/AGENTS.md")"
+  packaged="$(awk '/^## Root privileges$/ { show=1; next } show && /^## / { exit } show' "$root/share/sysop-agent/project/AGENTS.md")"
   supplied="$(awk 'show { print } /^previous session turns\./ { show=1 }' "$SYSOP_STATE_DIR/policy")"
   test -n "$packaged"
   test "$supplied" = "$packaged"
@@ -98,7 +98,7 @@ test "$(<"$SYSOP_STATE_DIR/last-session")" = pi-test-1
 grep -qx demo "$SYSOP_STATE_DIR/sessions/pi-test-1"
 grep -qx json "$SYSOP_STATE_DIR/argv"
 test "$(stat -c %a "$SYSOP_STATE_DIR/last-session")" = 600
-cp "$root/share/sysop/project/AGENTS.md" "$SYSOP_PATH/AGENTS.md"
+cp "$root/share/sysop-agent/project/AGENTS.md" "$SYSOP_PATH/AGENTS.md"
 printf '\nLocal repository rules.\n' >> "$SYSOP_PATH/AGENTS.md"
 run --answer 'second choice' > "$tmp/out" 2> "$tmp/err"
 test ! -s "$tmp/err"

@@ -2,21 +2,21 @@
 
 A helper package for administering a Debian-based machine with an AI agent
 ([Pi](https://pi.dev)). It targets any Debian derivative (Debian,
-Ubuntu, Mint, Raspberry Pi OS, ...) that has `bash`, `git`, `jq`, `make` and
-`dpkg`. The **bundle distribution** includes the OKF scanner and validator
-Python tools, templates, `sysop`, `sysop-init`, `sysop-sudo`, `sysop-results` and `kb`: everything
-needed on a remote apart from OS dependencies. The **agent distribution**
-contains `sysop-delivery` and a per-user installer that checks for Pi and
-installs or updates the extension. Pi itself is installed separately; it is
-not required on remotes. The bundle `.deb` declares Python and PyYAML dependencies.
+Ubuntu, Mint, Raspberry Pi OS, ...). There are two packages:
+
+- **`sysop-bundle`**, for every machine: `sysop-sudo`, `sysop-results`,
+  `sysop-init`, `kb`, an empty knowledge bundle and the OKF scripts. It needs
+  neither Pi nor agent instructions.
+- **`sysop-agent`**, only for the workstation that runs Pi: the `sysop` wrapper,
+  `AGENTS.md`, `INIT.md`, the Pi extension and `sysop-agent-install`, which also
+  keeps Pi at the latest stable release. It requires `sysop-bundle`.
 
 It gives every machine the same workflow:
 
-- **A project per machine** (`~/src/localhost` by default), one git repository
-  with `AGENTS.md` (rules every agent follows), `INIT.md` (how an agent scans
-  the machine read-only and writes its documentation), `kb` (installed system-wide) and an
-  [OKF](https://openknowledge.sh) bundle that caches the machine facts, so
-  agents read one small file instead of probing the system.
+- **A project per machine** with a git repository of its own that tracks only
+  `bundle/` and `scripts/`. `bundle/` is an [OKF](https://openknowledge.sh)
+  bundle that caches the machine facts, so agents read one small file instead
+  of probing the system.
 - **`scripts/`** in that project for reviewed root scripts. Every change script
   has an `.undo`, commits `/etc` with etckeeper, and is documented as a
   `type: Resolution` concept in the bundle that records each run.
@@ -34,23 +34,26 @@ belong to, and an agent writes them in that machine's project.
 ## Quick start
 
     make doctor                      # check runtime prerequisites
-    sudo make install-bundle         # remote tools + templates + OKF Python scripts
-    # On the agent host, after installing Pi separately:
-    make agent                       # check Pi and enable/update sysop-delivery (no sudo)
-    sysop-init                       # project in ~/src/localhost
-    cd ~/src/localhost && make check
+    sudo make install-bundle         # every machine
+    sysop-init                       # project in $SYSOP_PATH, else ~/src/localhost
+    # Only on the workstation, after installing Pi:
+    sudo make install-agent
+    sysop-agent-install              # update Pi, enable sysop-delivery (no sudo)
     sysop "Follow INIT.md and document this machine"
+
+Install the agent package before `sysop-init` on the workstation, or run
+`sysop-init --update` afterwards: it adds `AGENTS.md` and `INIT.md` there.
 
 For an existing project, **save your local changes, then run**
 `/usr/local/bin/sysop-init --update /path/to/project` as the project owner
-(not with sudo). Review the diff, run `make check` in that project, and start
+(not with sudo). Review the diff, run `kb check` in that project, and start
 with `sysop --new`. The package does not update projects during installation.
 Templates live in `/usr/local/share/sysop-package`, not in the default project
 `/usr/local/share/sysop`. The `.deb` installs in `/usr/bin`; use the source
 install above for `/usr/local/bin`.
 
 Before initializing a project, install Python 3.9+ with PyYAML. Bundle
-validation (`kb validate`, project `make validate`) and discovery (`kb scan`)
+validation (`kb check`, `kb validate`) and discovery (`kb scan`)
 use the bundled `okf-generate` validator and `okf-consume` scanner in the
 payload's `okf/` directory. No separate skill installation is required.
 `OKF_VALIDATOR` and `OKF_SCANNER` override those scripts explicitly.
@@ -95,22 +98,21 @@ Details, requirements, system-wide and `.deb` installs, update and uninstall:
 changes. Extract the desired archive and run `make install` (optionally with
 `PREFIX` and `DESTDIR`). On the agent host, run `make agent` from its archive,
 or the installed `sysop-agent-install`, as your Pi user **without sudo**.
-It checks `${PI_BIN:-pi} --version` and copies/updates the extension under
+It updates Pi with `pi update --self` and copies/updates the extension under
 `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/extensions/`. Use `/reload` in live Pi.
-The installer does not install or update Pi itself.
+Pi GUI embeds its own Pi and is updated separately.
 
 `make deb` produces `sysop-bundle_<version>_all.deb` and
 `sysop-agent_<version>_all.deb`; individual `dist-bundle`, `dist-agent`,
 `deb-bundle`, and `deb-agent` targets are available. Install only the bundle on
-remotes. The agent package has no bundle dependency. Debian and source payload
+remotes. The agent package depends on the bundle. Debian and source payload
 installation never changes user homes: after each agent package update run
 `sysop-agent-install` as your Pi user to activate the new extension.
 
 `make install`/`make uninstall` remain aliases for the bundle targets.
 `sudo make install-agent` installs the agent payload and installer system-wide;
 then run `sysop-agent-install` without sudo. `make uninstall-agent` removes
-that payload but leaves the user's extension copy intact. Bundle and agent
-payloads can coexist and be removed independently.
+that payload but leaves the user's extension copy intact.
 
 ## Layout
 
@@ -119,13 +121,14 @@ payloads can coexist and be removed independently.
 | `bin/sysop` | The wrapper. Settings by environment: `SYSOP_PATH` (or `--sysop-path`), `OKF_BUNDLE`, `SYSOP_STATE_DIR`, `SYSOP_SCRIPTS_DIR`, `PI_BIN`. |
 | `bin/sysop-sudo` | Target-side runner. Shares the project and state settings above; always uses `/usr/bin/sudo` and `/etc`; tests replace them in-process. |
 | `bin/sysop-results` | Streams queued results to one Pi session and removes them once Pi has saved them; `--list` shows waiting ones. |
-| `bin/sysop-init` | Creates and updates a project (`--update`, `--no-register`, `--no-git`). |
-| `bin/kb` | The bundle reader and checker, installed system-wide next to `sysop`. |
-| `share/sysop/project/` | `AGENTS.md`, `INIT.md`, `Makefile`, the pre-commit hook, `scripts/README.md`. |
-| `share/sysop/bundle/` | Skeleton bundle: router, stub `localhost.md`, agent rules (`sysop`), empty indexes for users, findings and resolutions, and the documentation pages (`install`, `kb`, legacy `okn`, `sysop`), including `documentation/deprecations/` in every bundle. OpenCode and `okn` are deprecated; sysop no longer invokes or requires either tool. |
+| `bin/sysop-init` | Creates and updates a project (`--update`, `--no-agent`, `--no-git`). |
+| `bin/kb` | The bundle reader and checker, installed on every machine. |
+| `share/sysop/project/` | The pre-commit hook and `scripts/README.md`. |
+| `share/sysop-agent/` | `AGENTS.md`, `INIT.md`, agent rules and the Pi extension. |
+| `share/sysop/bundle/` | Skeleton bundle: router, stub `localhost.md`, empty indexes for users, findings and resolutions, and the documentation pages (`install`, `kb`, `sysop`), including `documentation/deprecations/` in every bundle. OpenCode and `okn` are deprecated; sysop no longer invokes or requires either tool. |
 | `share/sysop/VERSION` | Package version. |
 | `tests/run.sh`, `tests/kb.sh`, `tests/pi-wrapper.sh` | Smoke, filesystem/scanner and Pi integration tests (`make test`) using temporary state and mock agents and checks that agent runs never switch accounts. |
-| `bin/sysop-agent-install` | Checks Pi and installs/updates delivery for the calling user. |
+| `bin/sysop-agent-install` | Updates Pi and installs/updates delivery for the calling user. |
 | `share/sysop/okf/` | Vendored scanner, validator and Apache-2.0 license. |
 | `packaging/control-{bundle,agent}.in` | Independent Debian package definitions. |
 
@@ -245,7 +248,7 @@ precedence. To disable only `grep`, pass `--exclude-tools grep`.
     make deb       # dist/sysop-{bundle,agent}_<version>_all.deb
     make dist      # dist/sysop-{bundle,agent}-<version>.tar.gz (current files)
 
-`share/sysop/project` and `share/sysop/bundle` were taken from the project of
+`share/sysop` and `share/sysop-agent` were taken from the project of
 the machine where the package was written, with every machine, user and path
 specific removed. `make test` fails on the user name, the hostname of that
 machine, `/home/<user>` paths, and on any `type: Finding` or `type: Resolution`

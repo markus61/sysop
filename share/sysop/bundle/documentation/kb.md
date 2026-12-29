@@ -33,7 +33,7 @@ the selected documents.[^kb-help][^scanner]
 | `kb findings [tag ...]` | Scanner-backed Finding inventory matching all supplied tags, case-insensitively |
 | `kb resolutions [query]` | Scanner-backed Resolution inventory, optionally matching a literal substring; no token budget |
 | `kb validate` | Run the generator skill's OKF validator |
-| `kb check` | Check root run counts and reciprocal links between resolved findings and resolutions |
+| `kb check` | Validate, then check root run counts and reciprocal links between resolved findings and resolutions |
 
 These are the package's command contracts; `kb help` is the reference.[^kb-help]
 
@@ -67,7 +67,7 @@ kb read system/security.md
 | `OKF_SCANNER` | Scanner script override; default is the bundle distribution's `okf/scan.py` |
 | `OKF_VALIDATOR` | Validator script override; default is the bundle distribution's `okf/validate.py` |
 
-Reads and `kb check` do not require the scanner. Discovery needs Python 3.9+,
+Reads and `kb check` do not require the scanner; `kb check` needs the validator. Discovery needs Python 3.9+,
 PyYAML and the scanner; `kb findings` also uses `jq`. Validation needs the
 validator. Missing scripts produce actionable errors rather than falling back
 to legacy tools. Use an absolute `OKF_BUNDLE` to work from any directory.[^kb-help][^install]
@@ -81,7 +81,7 @@ its `.concepts[]` metadata, not the former search `.sources[]` schema.
 `kb resolutions` no longer accepts a budget. Bundle registry keys are not
 supported: replace `OKF_BUNDLE=localhost` with the actual directory path.[^kb-help]
 
-The deprecated [okn reference](okn.md) remains for history, not installation.
+The deprecated [okn integration](deprecations/okn.md) is not needed.
 Every bundle retains the [deprecations section](deprecations/index.md).
 The package refreshes this guide with `sysop-init --update`.[^install]
 

@@ -16,7 +16,7 @@ sources:
     resource: file://@SYSOP_BIN@-results
     title: sysop-results
   - id: delivery
-    resource: file:share/sysop/pi/sysop-delivery.ts
+    resource: file:share/sysop-agent/pi/sysop-delivery.ts
     title: Pi result delivery extension
 ---
 
@@ -39,7 +39,8 @@ package uses `/usr/bin`. Use matching commands from the same directory.
 See [Install](install.md#install-the-package) and refresh existing projects
 with `sysop-init --update` after installing the new tools.
 
-The wrapper sets `AI_AGENT=sysop`; `kb context` prints [Agent sysop](../agents/sysop.md).
+The wrapper sets `AI_AGENT=sysop`; `kb context` prints
+`agents/sysop.md`.
 Sysop tells Pi to read Markdown directly and use the matching `kb` for scans.
 Agent `PATH` guards block ordinary invocations of the privilege commands,
 and Linux `no_new_privs` prevents Pi and its children from gaining privileges
@@ -50,7 +51,7 @@ not a full sandbox: access your account already has remains available.[^script][
 | Setting | Default | Override |
 |---------|---------|----------|
 | Pi binary | `pi` from the caller's `PATH` | `PI_BIN` (an accessible absolute path also works) |
-| Project directory (`AGENTS.md`, `scripts/`, `bundle/`) | `/usr/local/share/sysop` | `SYSOP_PATH`, flag `--sysop-path DIR` (flag wins). Set explicitly for the project created by `sysop-init`; the wrapper does not read its per-account project registration. |
+| Project directory (`scripts/`, `bundle/`; `AGENTS.md` where Pi runs) | `/usr/local/share/sysop` | `SYSOP_PATH`, flag `--sysop-path DIR` (flag wins). Set explicitly for the project created by `sysop-init`; the wrapper does not read its per-account project registration. |
 | Bundle | `$SYSOP_PATH/bundle` | `OKF_BUNDLE` (directory only, resolved relative to the caller's working directory; no registry keys). `sysop` exports it for the agent. |
 | Scripts directory | `scripts/` of the project (inside the project's git repository) | `SYSOP_SCRIPTS_DIR` (the old name `SYSOP_SCRIPTS_REPO` still works) |
 | `sudo` command | `/usr/bin/sudo` | none, fixed |
@@ -173,9 +174,9 @@ undo completed runs.[^script][^runner]
 
 # Documented in
 
-[Agent sysop](../agents/sysop.md), [localhost](../localhost.md)
+[localhost](../localhost.md)
 
 [^script]: The sysop wrapper's Pi event processing, handoff policy, and caller-owned session state.
 [^runner]: The sysop-sudo terminal prompt, Git snapshot, sudo invocation, ledger and outbox implementation.
 [^results]: The sysop-results follower that streams queued results and removes acknowledged ones.
-[^delivery]: The Pi extension in `share/sysop/pi/sysop-delivery.ts`, which follows the outbox and adds results to the live session.
+[^delivery]: The Pi extension in `share/sysop-agent/pi/sysop-delivery.ts`, which follows the outbox and adds results to the live session.

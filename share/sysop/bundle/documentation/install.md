@@ -25,14 +25,18 @@ sources:
 
 # Overview
 
-The **bundle distribution** contains [sysop](sysop.md), `sysop-sudo`, `sysop-results`,
-`sysop-init`, [kb](kb.md), agent instructions, an empty knowledge bundle and
-the OKF scanner and validator Python tools. It is the remote-ready payload.
-The independent **agent distribution** contains `sysop-delivery` and
-`sysop-agent-install`, which checks an existing Pi install and installs or
-updates delivery for the calling user. It does not install Pi itself.
+Two packages, by role:[^packaging]
+
+| Package | Where | Contents |
+|---|---|---|
+| `sysop-bundle` | Every machine | `sysop-sudo`, `sysop-results`, `sysop-init`, [kb](kb.md), the empty knowledge bundle, and the OKF scanner and validator |
+| `sysop-agent` | Only the workstation that runs Pi | The [sysop](sysop.md) wrapper, `AGENTS.md`, `INIT.md`, agent rules, the `sysop-delivery` extension and `sysop-agent-install` |
+
+A remote needs neither Pi nor agent instructions. `sysop-agent` requires
+`sysop-bundle`. Pi itself is installed separately.
+
 Findings, resolutions, root scripts and machine facts belong to each machine's
-project, not these distributions.[^packaging]
+project, not to these packages.[^packaging]
 
 The wrapper runs Pi locally as the calling user. `sysop-sudo` runs root
 scripts after terminal confirmation on the execution host, under its existing
@@ -42,23 +46,23 @@ sudo policy. No agent server or systemd unit is shipped.[^wrapper][^runner]
 
 | Tool or configuration | Needed for | Setup |
 |---|---|---|
-| `bash`, `git`, `jq`, `make`, standard GNU utilities | Wrapper, project creation, checks and hooks | Debian packages; `dpkg` is needed for package builds |
+| `bash`, `git`, `jq`, standard GNU utilities | Project creation, checks and hooks | Debian packages; `make` and `dpkg` are needed only to install from source or build packages |
 | `sudo`, Python 3.9+ | Target-side root execution | Debian `sudo` and `python3` packages; use the target’s existing sudo policy |
 | `flock`, `setpriv` | Serialize Pi runs and launch Pi with Linux `no_new_privs` | Debian `util-linux` package |
-| Pi CLI and its runtime | Local agent runs | Install from <https://pi.dev>; use a binary on your `PATH`, or set `PI_BIN` to an absolute path[^pi] |
+| Pi CLI, latest stable release | Local agent runs | Install from <https://pi.dev>; `sysop-agent-install` updates it; use a binary on your `PATH`, or set `PI_BIN` to an absolute path[^pi] |
 | Pi model credentials | Model access | Configure Pi for your own account; keep secrets outside the project and bundle |
 | Project and state access | Reading and writing sessions, ledger, scripts, docs and repository objects | Use locations writable by your account; do not grant world access to conversations |
-| [kb](kb.md) and the `okf-consume` skill's scanner | Direct bundle reads, concept discovery and project checks | Both `kb` and the scanner are supplied by the bundle distribution |
-| Python 3.9+, PyYAML and the `okf-generate` skill's validator | OKF 0.3 validation in `make check`, the commit hook and `kb validate` | Debian packages `python3` and `python3-yaml`; validator included in the bundle distribution |
+| [kb](kb.md) and the `okf-consume` skill's scanner | Direct bundle reads, concept discovery and project checks | Both `kb` and the scanner are in `sysop-bundle` |
+| Python 3.9+, PyYAML and the `okf-generate` skill's validator | OKF 0.3 validation in `kb check`, the commit hook and `kb validate` | Debian packages `python3` and `python3-yaml`; validator included in `sysop-bundle` |
 | `etckeeper` | Optional `/etc` history and rollback records | Debian `etckeeper` package |
 
-To validate a project bundle directly, run this from the project directory:
+To validate the bundle and check its links, run this from the project directory:
 
 ```bash
-kb validate
+kb check
 ```
 
-`make validate` delegates to `kb validate`. Validation and discovery use the
+`kb validate` only validates. Validation and discovery use the
 bundled Python scripts in the payload's `okf/` directory; no separate skill
 installation is needed. Export `OKF_VALIDATOR` or `OKF_SCANNER` to override a
 script path explicitly. Direct reads and `kb check` do not require the scanner.
@@ -77,12 +81,13 @@ For a system-local install, run these commands yourself from the package checkou
 ```bash
 make doctor
 make check
-sudo make install-bundle        # default PREFIX: /usr/local; remote payload
+sudo make install-bundle        # every machine; default PREFIX: /usr/local
+sudo make install-agent         # only where Pi runs
 hash -r
-command -v sysop sysop-sudo sysop-results sysop-init kb
+command -v sysop-sudo sysop-results sysop-init kb
 ```
 
-All four commands are installed in `/usr/local/bin`. The templates go in
+The commands are installed in `/usr/local/bin`. The templates go in
 `/usr/local/share/sysop-package`, separate from the default machine project
 `/usr/local/share/sysop`. The installer does not update the machine project.
 For a per-user install, run `make install PREFIX="$HOME/.local"` without sudo.
@@ -92,18 +97,18 @@ supported for staging. `make dist` builds independent
 the current checkout, including local changes. Extract the desired archive and
 run its `make install` with the same prefix options.[^packaging]
 
-On the agent host, install Pi separately and configure credentials as your
-own account. From the checkout or extracted agent archive, run `make agent`
-**without sudo** to check Pi and enable/update delivery. Alternatively, install
-the agent payload with `sudo make install-agent` from the checkout, then run
-`sysop-agent-install` as your Pi user. The extension is copied to
-`${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/extensions/sysop-delivery.ts`. Run the
-installer again after every agent package update and use Pi's `/reload` in
-an existing session. Payload installation never changes user homes.[^packaging]
+On the workstation, install Pi and configure credentials as your own account.
+After every install or update of the agent package, run `sysop-agent-install`
+as your Pi user, **without sudo**. It updates Pi to the latest stable release
+with `pi update --self` (`--no-pi-update` skips that) and copies the extension
+to `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/extensions/sysop-delivery.ts`. Use
+Pi's `/reload` in an open session. Applications that embed their own Pi, such as
+Pi GUI, are updated separately. Package installation never changes user
+homes.[^packaging]
 
 The Debian package is a separate install option. It uses `/usr/bin` and
 `/usr/share/sysop`; it does not install into `/usr/local`. Use the source
-install above if you want both executables in `/usr/local/bin`.[^packaging]
+install above if you want the commands in `/usr/local/bin`.[^packaging]
 
 **After installation:** if a project already exists, [refresh it as the
 project owner](#2-refresh-each-machine-project). Do not run that step with sudo.
@@ -119,7 +124,7 @@ with `visudo`; the wrapper no longer uses it.[^wrapper]
 
 | Setting | Purpose |
 |---|---|
-| `SYSOP_PATH` or `--sysop-path DIR` | Machine project containing `AGENTS.md`, `scripts/` and `bundle/` |
+| `SYSOP_PATH` or `--sysop-path DIR` | Machine project containing `scripts/` and `bundle/` |
 | `SYSOP_STATE_DIR` | Ledger, run logs, Pi conversations and session pointers; defaults to `~/.local/state/sysop` (or `$XDG_STATE_HOME/sysop`) |
 | `OKF_BUNDLE` | Bundle directory only; sysop defaults to `$SYSOP_PATH/bundle`; standalone `kb` uses that when `SYSOP_PATH` is set, otherwise `./bundle` |
 | `OKF_SCANNER`, `OKF_VALIDATOR` | Optional absolute paths to the consumer scanner and generator validator |
@@ -136,21 +141,30 @@ working directory; use an absolute `OKF_BUNDLE` to work from anywhere.
 
 # Create the project for a machine
 
+Do this on every machine, as the user who will own the project (not with sudo).
+The default directory is `$SYSOP_PATH`, else `~/src/localhost`:
+
 ```bash
-sysop-init ~/admin/localhost
-cd ~/admin/localhost
-make check
-SYSOP_PATH="$PWD" sysop "Follow INIT.md and document this machine"
+sysop-init
 ```
 
-Before the final command, configure Pi credentials for your own account. The
-default `sysop-init` destination is `~/src/localhost`.
+If you cannot create the directory, `sysop-init` prints the command that does.
+It creates `bundle/` and `scripts/`, a git repository **of its own for this
+machine**, and the first commit. The repository tracks only `bundle/` and
+`scripts/`; the generated `.gitignore` excludes everything else, including
+itself. A hook runs `kb check` before each commit. If git has no identity,
+`sysop-init` sets one for this repository, because `sysop-sudo` commits
+too.[^init]
 
-`sysop-init` copies `AGENTS.md`, `INIT.md`, `Makefile`, the commit hook,
-`scripts/README.md` and the bundle skeleton. It initializes git and the first
-commit, enables the hook, and records the destination in `~/.config/sysop/project`. Set `SYSOP_PATH`
-explicitly when invoking the wrapper; its default is `/usr/local/share/sysop`.
-Existing files are kept unless they are managed files and `--update` was used.[^init]
+Where `sysop-agent` is installed, it also writes `AGENTS.md`, `INIT.md` and
+`bundle/agents/`; `--no-agent` leaves them out. Then document the machine:
+
+```bash
+SYSOP_PATH="$HOME/src/localhost" sysop "Follow INIT.md and document this machine"
+```
+
+Existing files are kept unless they are managed files and `--update` was
+used.[^init]
 
 The stub `bundle/localhost.md` tells the agent to follow `INIT.md` and document
 the machine read-only. No findings, resolutions or machine root scripts are
@@ -164,7 +178,7 @@ package alone does not update existing projects.[^packaging][^init]
 
 ## 1. Install the new package
 
-For a system-local install, use `sudo make install` as above. If you use
+For a system-local install, use the `make` commands above. If you use
 APT instead, build and install the desired version by exact filename:
 
 ```bash
@@ -172,10 +186,9 @@ cd /path/to/sysop
 make check
 make deb
 sudo apt install ./dist/sysop-bundle_@VERSION@_all.deb
-# On the agent host only:
-# sudo apt install ./dist/sysop-agent_@VERSION@_all.deb
+# Where Pi runs, install both:
+# sudo apt install ./dist/sysop-bundle_@VERSION@_all.deb ./dist/sysop-agent_@VERSION@_all.deb
 # sysop-agent-install             # as your Pi user, without sudo
-/usr/bin/sysop --version
 ```
 
 If the `.deb` has already been built or downloaded, skip the build commands.
@@ -192,7 +205,7 @@ unless the expected checksum came from a trusted source.
 
 For a source installation using a nondefault prefix, reuse its `PREFIX` when
 updating. Clear your shell's command cache (`hash -r` in Bash), then run
-`type -a sysop sysop-sudo sysop-init kb` to detect older copies on `PATH`. Use
+`type -a sysop-sudo sysop-results sysop-init kb` to detect older copies on `PATH`. Use
 matching tools from the same directory; `sysop --version` alone does not tell
 you which runner your shell will execute.[^packaging]
 
@@ -208,7 +221,7 @@ git status --short              # save or commit pending changes before continui
 /usr/local/bin/sysop-init --update .   # use /usr/bin/sysop-init for the .deb
 git status --short
 git diff                        # review refreshed files and any migration work
-make check
+kb check
 # After reviewing, stage only the intended files and commit them:
 git add <reviewed-files>
 git commit -m "Update sysop project to @VERSION@"
@@ -218,8 +231,14 @@ Alternatively, invoke `sysop-init --update ~/src/localhost` from any directory,
 then change into that project to review and check it. Repeat for every project.
 The update does not create a commit automatically.[^init]
 
-`--update` refreshes managed instructions, the Makefile, the hook, `bundle/agents/sysop.md`,
-and the documentation pages `install.md`, `sysop.md`, `okn.md`, `kb.md` and the
+Projects from before 0.3.0 also tracked `AGENTS.md`, `INIT.md`, the `Makefile`
+and other files. `--update` removes everything outside `bundle/` and `scripts/`
+from the git index, lists it, and leaves the files on disk. **Changes to them
+are no longer versioned.** Move machine files worth keeping under `scripts/`
+before you commit. The old `Makefile` is no longer needed.[^init]
+
+`--update` refreshes the agent instructions, the hook, `bundle/agents/sysop.md`,
+and the documentation pages `install.md`, `sysop.md`, `kb.md` and the
 shipped [deprecation records](deprecations/index.md).
 It refreshes the shipped links in the agents and documentation indexes without
 replacing local entries or prose. It preserves machine-specific bundle files,
@@ -229,7 +248,7 @@ logs and existing files in `scripts/`, and seeds missing template files.[^init]
 
 If an existing bundle still declares 0.2, migrate its root
 `bundle/index.md` and content to 0.3 rather than overwriting the index, then
-run `make validate`. Every bundle must retain `documentation/deprecations/index.md`.
+run `kb validate`. Every bundle must retain `documentation/deprecations/index.md`.
 `--update` seeds this section and adds its link to the documentation index.[^init]
 Review older project-owned pages (for example `getting-started.md`,
 `interactive-agents.md` or `sysop-remote.md`) and index prose for retired
@@ -272,15 +291,14 @@ run needs undoing; `applied.tsv` determines what `sysop-sudo --undo` does next.
 # Verify
 
 ```bash
-sysop --version
-command -v sysop sysop-sudo sysop-init kb sudo flock setpriv python3
-command -v -- "${PI_BIN:-pi}"
+command -v sysop-sudo sysop-results sysop-init kb sudo python3
 python3 -c 'import yaml'
 kb help
-# Agent host only, without sudo:
+# Where Pi runs, without sudo:
+sysop --version
 sysop-agent-install
 # In the machine project:
-make check
+kb check
 SYSOP_PATH="$PWD" sysop-sudo --list
 ```
 

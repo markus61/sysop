@@ -7,9 +7,9 @@ trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"
 mkdir -p "$HOME" "$tmp/pi tools"
 unset SUDO_USER PI_CODING_AGENT_DIR
-printf '#!/usr/bin/env bash\n[[ $1 == --version ]] || exit 2\necho "pi test"\n' > "$tmp/pi tools/pi"
+printf '#!/usr/bin/env bash\ncase $1 in --version) echo "pi test" ;; update) echo "$*" >> "$PI_UPDATES"; exit "${PI_UPDATE_STATUS:-0}" ;; *) exit 2 ;; esac\n' > "$tmp/pi tools/pi"
 chmod +x "$tmp/pi tools/pi"
-export PI_BIN="$tmp/pi tools/pi"
+export PI_BIN="$tmp/pi tools/pi" PI_UPDATES="$tmp/updates"
 make -s -C "$root" install-bundle install-agent PREFIX="$tmp/prefix" >/dev/null
 test -r "$tmp/prefix/share/sysop/okf/scan.py"
 test ! -e "$tmp/prefix/share/sysop/pi/sysop-delivery.ts"
@@ -25,10 +25,17 @@ ln -s "$tmp/old" "$HOME/.pi/agent/extensions/sysop-delivery.ts"
 "$tmp/prefix/bin/sysop-agent-install" >/dev/null
 test "$(<"$tmp/old")" = 'old extension'
 test ! -L "$HOME/.pi/agent/extensions/sysop-delivery.ts"
-cmp "$HOME/.pi/agent/extensions/sysop-delivery.ts" "$root/share/sysop/pi/sysop-delivery.ts"
+cmp "$HOME/.pi/agent/extensions/sysop-delivery.ts" "$root/share/sysop-agent/pi/sysop-delivery.ts"
 printf 'stale\n' > "$HOME/.pi/agent/extensions/sysop-delivery.ts"
 "$tmp/prefix/bin/sysop-agent-install" >/dev/null
-cmp "$HOME/.pi/agent/extensions/sysop-delivery.ts" "$root/share/sysop/pi/sysop-delivery.ts"
+cmp "$HOME/.pi/agent/extensions/sysop-delivery.ts" "$root/share/sysop-agent/pi/sysop-delivery.ts"
+test "$(sort -u "$PI_UPDATES")" = 'update --self'
+rm "$PI_UPDATES"
+PI_UPDATE_STATUS=1 "$tmp/prefix/bin/sysop-agent-install" >/dev/null 2>"$tmp/error"
+grep -q 'could not update Pi' "$tmp/error"
+rm "$PI_UPDATES"
+"$tmp/prefix/bin/sysop-agent-install" --no-pi-update >/dev/null
+test ! -e "$PI_UPDATES"
 PI_CODING_AGENT_DIR="$tmp/custom agent" "$tmp/prefix/bin/sysop-agent-install" >/dev/null
 test -r "$tmp/custom agent/extensions/sysop-delivery.ts"
 make -s -C "$root" uninstall-bundle PREFIX="$tmp/prefix" >/dev/null
@@ -47,12 +54,14 @@ for distribution in bundle agent; do
     if [[ $distribution == bundle ]]; then
         test -x "$tmp/bundle-prefix/bin/sysop-sudo"
         test ! -e "$archive/bin/sysop-agent-install"
-        test ! -e "$archive/share/sysop/pi"
+        test ! -e "$archive/bin/sysop"
+        test -z "$(find "$archive" -name AGENTS.md -o -name INIT.md -o -name pi -o -name agents)"
         "$tmp/bundle-prefix/bin/sysop-init" --no-git --no-register "$tmp/archive-project" >/dev/null
         env -u OKF_SCANNER -u OKF_VALIDATOR OKF_BUNDLE="$tmp/archive-project/bundle" "$tmp/bundle-prefix/bin/kb" validate >/dev/null
     else
         test ! -e "$archive/bin/sysop-sudo"
         test ! -e "$archive/share/sysop"
+        test -x "$archive/bin/sysop" -a -r "$archive/share/sysop-agent/project/AGENTS.md"
         make -s -C "$archive" agent >/dev/null
         "$tmp/agent-prefix/bin/sysop-agent-install" >/dev/null
     fi
@@ -66,7 +75,9 @@ if command -v dpkg-deb >/dev/null; then
         dpkg-deb -x "$deb" "$tmp/deb-$distribution"
     done
     test -r "$tmp/deb-bundle/usr/share/sysop/okf/validate.py"
-    test ! -e "$tmp/deb-bundle/usr/share/sysop/pi"
+    # Both are installed together on the workstation: no file in both.
+    test -z "$( (cd "$tmp/deb-bundle"; find . -type f; cd "$tmp/deb-agent"; find . -type f) | sort | uniq -d)"
+    test ! -e "$tmp/deb-bundle/usr/bin/sysop"
     test ! -e "$tmp/deb-agent/usr/bin/sysop-sudo"
     test -r "$tmp/deb-agent/usr/share/sysop-agent/pi/sysop-delivery.ts"
 fi

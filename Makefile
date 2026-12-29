@@ -1,4 +1,4 @@
-# Bundle distribution: remote tools and templates. Agent distribution: Pi delivery.
+# Bundle distribution: every machine. Agent distribution: the workstation running Pi.
 PREFIX  ?= /usr/local
 DESTDIR ?=
 VERSION := $(shell cat share/sysop/VERSION)
@@ -7,6 +7,9 @@ BINDIR  := $(DESTDIR)$(PREFIX)/bin
 PAYLOAD := $(if $(filter /usr/local,$(abspath $(PREFIX))),sysop-package,sysop)
 DATADIR := $(DESTDIR)$(PREFIX)/share/$(PAYLOAD)
 AGENTDIR := $(DESTDIR)$(PREFIX)/share/sysop-agent
+# Every machine gets the bundle. Only the workstation that runs Pi needs the agent.
+BUNDLE_BIN := sysop-sudo sysop-results sysop-init kb
+AGENT_BIN := sysop sysop-agent-install
 SHELLS := bin/sysop bin/sysop-init bin/sysop-agent-install bin/kb share/sysop/project/.githooks/pre-commit tests/run.sh tests/pi-wrapper.sh tests/kb.sh tests/distributions.sh
 
 .PHONY: help check test doctor install install-bundle install-agent agent uninstall uninstall-bundle uninstall-agent dist dist-bundle dist-agent deb deb-bundle deb-agent clean
@@ -17,8 +20,8 @@ help:
 		'make test           Run smoke and integration tests' \
 		'make doctor         Check runtime tools and bundled OKF scripts' \
 		'make install        Alias for install-bundle (remote tools; PREFIX/DESTDIR honoured)' \
-		'make install-agent  Install the Pi delivery payload and sysop-agent-install command' \
-		'make agent          Check Pi and enable/update delivery for this user (no sudo)' \
+		'make install-agent  Install the sysop wrapper, agent instructions and Pi extension' \
+		'make agent          Update Pi and enable/update delivery for this user (no sudo)' \
 		'make uninstall      Remove bundle tools (uninstall-agent removes agent payload)' \
 		'make deb            Build sysop-bundle and sysop-agent Debian packages' \
 		'make dist           Build separate bundle and agent tarballs from current files' \
@@ -44,39 +47,40 @@ doctor:
 	@for script in "$${OKF_VALIDATOR:-$(CURDIR)/share/sysop/okf/validate.py}" "$${OKF_SCANNER:-$(CURDIR)/share/sysop/okf/scan.py}"; do \
 		if test -r "$$script"; then printf '  ok       %s\n' "$$script"; else printf '  missing  %s\n' "$$script"; fi; done
 	@echo 'Bundle: Python 3.9+ with PyYAML, git, make, jq, bash, sudo and util-linux. OKF scripts included.'
-	@echo 'Agent: install Pi separately and configure credentials as your user; run make agent without sudo.'
+	@echo 'Agent: install Pi and configure credentials as your user; run make agent without sudo.'
 	@echo 'Remote execution, bundle creation and validation do not require Pi.'
 
 install: install-bundle
 install-bundle:
 	install -d $(BINDIR) $(DATADIR)
-	install -m 755 bin/sysop bin/sysop-sudo bin/sysop-results bin/sysop-init bin/kb $(BINDIR)/
+	install -m 755 $(addprefix bin/,$(BUNDLE_BIN)) $(BINDIR)/
+	# Replace the payload, so files dropped from the package do not linger.
+	rm -rf $(addprefix $(DATADIR)/,project bundle okf pi systemd)
 	cp -a share/sysop/project share/sysop/bundle share/sysop/okf share/sysop/VERSION $(DATADIR)/
-	# Remove retired payload files on upgrades, never installed system services.
-	rm -f $(DATADIR)/systemd/sysop-opencode.service $(DATADIR)/project/opencode.jsonc.in $(DATADIR)/bundle/agents/opencode.md $(DATADIR)/pi/sysop-approval.ts $(DATADIR)/pi/sysop-delivery.ts
-	@rmdir "$(DATADIR)/systemd" "$(DATADIR)/pi" 2>/dev/null || true
+	# Before 0.3.0 the bundle had the Pi wrapper. Only the agent needs it.
+	@test -d "$(AGENTDIR)" || rm -f $(BINDIR)/sysop
 ifeq ($(DESTDIR),)
-	@echo 'New project? Run "$(PREFIX)/bin/sysop-init" ~/src/localhost as its owner.'
+	@echo 'New project? Run "$(PREFIX)/bin/sysop-init" as its owner (not with sudo).'
 	@echo 'Existing project? Save local changes, then run "$(PREFIX)/bin/sysop-init" --update /path/to/project as its owner (not with sudo).'
 endif
 
 install-agent:
-	install -d $(BINDIR) $(AGENTDIR)/pi
-	install -m 755 bin/sysop-agent-install $(BINDIR)/
-	install -m 644 share/sysop/pi/sysop-delivery.ts $(AGENTDIR)/pi/
-	install -m 644 share/sysop/VERSION $(AGENTDIR)/
-	@echo 'As your Pi user (without sudo), run "$(PREFIX)/bin/sysop-agent-install" to check Pi and enable/update delivery.'
+	install -d $(BINDIR) $(AGENTDIR)
+	install -m 755 $(addprefix bin/,$(AGENT_BIN)) $(BINDIR)/
+	rm -rf $(addprefix $(AGENTDIR)/,project bundle pi)
+	cp -a share/sysop-agent/project share/sysop-agent/bundle share/sysop-agent/pi share/sysop/VERSION $(AGENTDIR)/
+	@echo 'As your Pi user (without sudo), run "$(PREFIX)/bin/sysop-agent-install" to update Pi and enable/update delivery.'
 
 agent:
 	@bin/sysop-agent-install
 
 uninstall: uninstall-bundle
 uninstall-bundle:
-	rm -f $(BINDIR)/sysop $(BINDIR)/sysop-sudo $(BINDIR)/sysop-results $(BINDIR)/sysop-init $(BINDIR)/kb
+	rm -f $(addprefix $(BINDIR)/,$(BUNDLE_BIN))
 	rm -rf $(DATADIR)
 
 uninstall-agent:
-	rm -f $(BINDIR)/sysop-agent-install
+	rm -f $(addprefix $(BINDIR)/,$(AGENT_BIN))
 	rm -rf $(AGENTDIR)
 	@echo 'User extension copies remain; remove ~/.pi/agent/extensions/sysop-delivery.ts separately if desired.'
 

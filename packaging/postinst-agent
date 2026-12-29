@@ -1,5 +1,5 @@
 #!/bin/sh
 set -eu
 if [ "${1:-}" = configure ]; then
-    printf '%s\n' 'As your Pi user (without sudo), run /usr/bin/sysop-agent-install to check Pi and enable/update sysop-delivery.' 'Install Pi separately; package installation does not change any user home.'
+    printf '%s\n' 'As your Pi user (without sudo), run /usr/bin/sysop-agent-install to update Pi and enable/update sysop-delivery.' 'Install Pi separately; package installation does not change any user home.'
 fi
