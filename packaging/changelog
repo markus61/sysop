@@ -1,3 +1,17 @@
+sysop (0.5.0) unstable; urgency=medium
+
+  * Load the long agent rules only when needed. AGENTS.md shrinks from 13 to
+    5 KB and points at two skills in .agents/skills/: sysop-root-change for
+    root changes, sysop-docs for writing and committing the bundle.
+  * sysop no longer sends the root workflow twice. It names the installed
+    root skill and warns if the project's copy is outdated.
+  * Install and update the skills with sysop-init and sysop-remote. Run
+    sysop-init --update in existing projects.
+  * Stop creating a CLAUDE.md link in projects. Existing links are kept.
+  * Add the missing source for sysop-remote to the install page.
+
+ -- sysop maintainers <root@localhost>  Tue, 29 Dec 2026 18:30:00 +0100
+
 sysop (0.4.1) unstable; urgency=medium
 
   * Read the files of loaded skills from the workstation in a remote
