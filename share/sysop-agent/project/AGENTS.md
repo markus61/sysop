@@ -27,7 +27,7 @@ System docs live in `bundle/` (OKF 0.3, `OKF_BUNDLE` overrides the path), script
 - For changes not made by sysop, list the documentation updates and ask before writing them when the user confirms a change. This does not apply to preparing a root step: its script, undo and script concept are written without asking (see the `sysop-root-change` skill).
 - After a root run, act on its output (see "After the root run" in the `sysop-root-change` skill): update bundle facts the change affected and commit without asking, never claiming a change the output does not show.
 
-**Read the `sysop-docs` skill before you write to `bundle/`, change the state of a finding, commit in this repository, or audit the bundle.** Your skill list has its path; if it is not listed, read `.agents/skills/sysop-docs/SKILL.md`. The script concept of a root step needs only the `sysop-root-change` skill.
+**Read the `sysop-docs` skill before you write to `bundle/`, change the state of a finding, commit in this repository, or audit the bundle.** Your skill list has its path; if it is not listed, read `.agents/skills/sysop-docs/SKILL.md`. Read it once: again only if its text is no longer in your context, for example after a compaction. The script concept of a root step needs only the `sysop-root-change` skill.
 
 ## Root privileges
 
@@ -35,7 +35,7 @@ This section and the `sysop-root-change` skill are the only places that define s
 
 An agent never invokes `sudo`, `sudoedit`, `doas`, `su`, `pkexec`, `sysop-sudo`, `sysop-remote install`, or a root script. Never use an absolute path, SSH, another process, or another tool to bypass that rule. The operator reviews the script, undo (if any), and resolution separately, then runs `sysop-sudo` as their normal user in a separate terminal on the named execution host and confirms there. The prompt shows a summary; `d` shows the pinned script and changes. The target's own sudo policy still applies. These are agent rules, not a full permission sandbox.
 
-**Read the `sysop-root-change` skill in full before you prepare, change or hand over a root step (every `/etc` or package change is one), or act on a `sysop-sudo` result.** Your skill list has its path; if it is not listed, read `.agents/skills/sysop-root-change/SKILL.md`. If you cannot read it, say so and do not prepare the step.
+**Read the `sysop-root-change` skill in full before you prepare, change or hand over a root step (every `/etc` or package change is one), or act on a `sysop-sudo` result.** Your skill list has its path; if it is not listed, read `.agents/skills/sysop-root-change/SKILL.md`. Read it once: again only if its text is no longer in your context, for example after a compaction. If you cannot read it, say so and do not prepare the step.
 
 These rules always apply:
 

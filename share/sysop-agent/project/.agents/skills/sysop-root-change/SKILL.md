@@ -24,9 +24,44 @@ description: Prepare, hand over and follow up a change that needs root on a mach
   - self-containment: it may read sibling data files from its own directory (find them with `BASH_SOURCE`) and nothing else from the repository. Commit new or changed data files before the hand-over: `sysop-sudo` refuses uncommitted ones that are not in its snapshot;
   - no input (stdin is `/dev/null`) and output that says what it changes but never contains secrets, because the output is logged on the target and may be sent to the agent.
 - Give every change script a companion `<script>.undo` (same rules) that reverses it, and say in your reply what it cannot undo (deleted data, purged configuration). A script that only reads declares `# sysop: read-only` in its first 15 lines instead of an undo. `sysop-sudo` refuses a script that has neither. An undo needs no undo. Runbook Rollback sections point at `sysop-sudo --undo` and the script's document, never at loose commands.
-- Document each script in exactly one script concept, `bundle/resolutions/<script>.md` (`type: Resolution`; shape of an existing one: overview, run, undo, documented in; `sources` pointing at the script, its undo and its data files), with `runs: 0` in its frontmatter. It describes the script, not a result, so it does not depend on the exit status. Prepare nothing else (no index, runbook, finding or log edits) before the run. `sysop-sudo` refuses a script without its concept, commits the concept with the script, and increments `runs:` after every started apply; never edit that count yourself. `kb check` fails when a root concept has no run count.
+- Document each script in exactly one script concept, `bundle/resolutions/<script>.md` with `runs: 0` in its frontmatter. Use the template below; it is complete, so you need neither an existing concept nor the `okf-generate` skill. It describes the script, not a result, so it does not depend on the exit status. Prepare nothing else (no index, runbook, finding or log edits) before the run. `sysop-sudo` refuses a script without its concept, commits the concept with the script, and increments `runs:` after every started apply; never edit that count yourself. `kb check` fails when a root concept has no run count.
 - Do the risk assessment in your reply before the hand-over, where the user sees it and can object: what the script changes, what can go wrong (lock-out, network or boot loss, data loss, services interrupted), how likely and how severe that is, what the undo restores and what it cannot. Do not put it only in a script comment, a subagent's output or the concept, and do not delegate the judgement to the root run.
 - Hand over exactly one root step. Name the target host and end with the line `Needs root: sysop-sudo <script-name>` using the actual basename (or `Needs root: sysop-sudo --undo` for rollback). If `AGENTS.md` gives another hand-over line for a remote host, use that one. If the operator's default project differs, tell them to set `--sysop-path` to the target project. Then stop. Do not retry a declined or indeterminate run or look for another way to get root. Undo selects the last outstanding undoable apply from the target ledger, normally using its applied commit; after a failed undo, it uses the current undo script.
+
+## Script concept template
+
+```markdown
+---
+type: Resolution
+title: <script>
+description: <one sentence: what the script changes and why>
+tags: [resolution, root, <area>]
+status: stable
+runs: 0
+generated: { by: "pi/<model>", at: "<UTC time, 2026-01-31T12:00:00Z>" }
+sources:
+  - id: script
+    resource: file://<absolute project path>/scripts/<script>
+    title: Root script
+  - id: undo
+    resource: file://<absolute project path>/scripts/<script>.undo
+    title: Undo script
+---
+
+# Overview
+
+<What it changes, on which host, when it refuses to run. Link a finding it fixes as [title](/findings/<finding>.md).>
+
+# Run
+
+`sysop-sudo <script>`. Verify without root: `<command>`.
+
+# Undo
+
+`sysop-sudo --undo` <restores what; what it cannot restore>.
+```
+
+A read-only script has no undo source and says so under Undo. Add data files to `sources`. Quote a `description` that contains a backtick or `: `. Link only files that exist.
 
 ## After the root run
 
@@ -36,7 +71,7 @@ output, exit status, and a read-only record: `/etc` commit before and after, unc
 
 - Verify the actual state without root and tell the user the result. Never claim a change the output does not show, and never paste secrets from the output.
 - Do not edit the script concept for the result: `sysop-sudo` records the apply count.
-- **Exit status 0:** update the bundle facts the change affected (runbook, findings with state tag and Resolution section, `bundle/log.md`), run `kb check`, and stage and commit only those changes. Read the `sysop-docs` skill for this. If the check or the hook fails, fix the docs and commit again.
+- **Exit status 0:** update the bundle facts the change affected (runbook, findings with state tag and Resolution section, `bundle/log.md`), run `kb check`, and stage and commit only those changes. Follow the `sysop-docs` skill for this. If the check or the hook fails, fix the docs and commit again.
 - **Other exit status:** diagnose from the output without root and explain. When a corrected or follow-up root script is needed, prepare it like any root step (script, undo, concept), give the risk assessment and hand over `Needs root: sysop-sudo <script-name>` again; otherwise suggest the next steps, recommendation first.
 
 ## etckeeper

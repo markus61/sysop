@@ -46,7 +46,7 @@ else
     ok "no machine or user specifics in the package"
 fi
 check "no findings or resolutions in the package" bash -c "
-  ! grep -rlE '^type: (Finding|Resolution)' '$root/share' &&
+  ! grep -rlE --exclude=SKILL.md '^type: (Finding|Resolution)' '$root/share' &&
   test \"\$(ls '$root/share/sysop/bundle/findings' '$root/share/sysop/bundle/resolutions' | grep -vc -E '^(index.md|)\$|:')\" = 0 &&
   test -z \"\$(ls '$root/share/sysop/project/scripts' | grep -v '^README.md\$')\""
 
@@ -77,6 +77,18 @@ check "AGENTS.md points at the docs skill, which has the finding and commit rule
     for text in "name: sysop-docs" "kb check" "both directions" "Pi-Session" "kb scan --type Finding"; do
         grep -qF "$text" "$1/.agents/skills/sysop-docs/SKILL.md" || exit 1
     done' _ "$project"
+cp -a "$project/bundle" "$tmp/templates"
+python3 - "$project/.agents/skills" "$tmp/templates" <<'PY'
+import re, sys
+from pathlib import Path
+skills, bundle = map(Path, sys.argv[1:])
+for skill, target in (("sysop-docs", "findings/demo.md"), ("sysop-root-change", "resolutions/demo.md")):
+    text = re.search(r"```markdown\n(.*?)```", (skills / skill / "SKILL.md").read_text(), re.S).group(1)
+    text = text.replace("<UTC time, 2026-01-31T12:00:00Z>", "2026-01-31T12:00:00Z").replace("<open|accepted|resolved>", "resolved")
+    text = text.replace("/findings/<finding>.md", "/findings/demo.md").replace("/resolutions/<script>.md", "/resolutions/demo.md")
+    (bundle / target).write_text(re.sub(r"<[^<>]*>", lambda m: " ".join(["demo", *re.findall(r"\[title\]\([^)]*\)", m[0])]), text))
+PY
+check "the templates in the skills pass kb check, linked both ways" bash -c 'OKF_BUNDLE="$1" kb check 2>&1 | tee "$1.log" | grep -F " 0 warnings" && grep -q "are linked" "$1.log"' _ "$tmp/templates"
 check "the root skill has the script, etckeeper and result rules" bash -c '
     head -n 2 "$1" | grep -qx "name: sysop-root-change" &&
     for text in PI_SESSION_ID "etckeeper unclean" "# sysop: read-only" "runs: 0" "## etckeeper" "## After the root run"; do

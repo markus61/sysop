@@ -10,22 +10,59 @@ description: Write, search and commit the documentation of a machine administere
 ## Writing
 
 - Keep instructions concise and specific to local system administration. Place OKF 0.3 documents under `bundle/`. Run `kb check` (OKF validation plus finding, resolution and run-count links).
+- The rules and the template here cover normal edits. Load the `okf-generate` skill only to migrate or repair a bundle, to record a human verification, or for an Attested Computation.
+- Write only what a source supports, and list it in `sources` (`id`, `resource`, `title`). A footnote `[^id]` needs a source with that `id` and a definition `[^id]: <text>`. Never invent a `verified` entry.
+- When the meaning of a concept changes, set `generated` to yourself and the current UTC time. Keep unknown keys, `verified` entries and text you did not have to change.
+- Link concepts from the bundle root, `[title](/findings/<name>.md)`, and only if they exist. A retired concept stays, with `status: deprecated`.
+- Add a new concept to the `index.md` of its directory as `* [Title](<name>.md) - <description>`, without its state or severity, and replace a "None yet" line. Record the change in `bundle/log.md` as `* **<Kind>**: <what>` under today's `## YYYY-MM-DD`, newest date first. Neither file gets frontmatter.
+
+Finding, `bundle/findings/<name>.md`:
+
+```markdown
+---
+type: Finding
+title: <what is wrong>
+description: <one or two sentences>
+tags: [finding, <open|accepted|resolved>, <high|medium|low>, <area>]
+status: stable
+generated: { by: "pi/<model>", at: "<UTC time, 2026-01-31T12:00:00Z>" }
+sources:
+  - id: check
+    resource: "Output of <command> on <host>, <date>"
+    title: Live check
+---
+
+# Overview
+
+<What was found, and when.>
+
+# Evidence
+
+`<command>` shows <result>.
+
+# Impact
+
+<What can happen.>
+
+# Resolution
+
+<Open: options. | Accepted: reason and who decided. | Resolved: what fixed it, with [title](/resolutions/<script>.md).>
+```
+
+Quote a `description` that contains a backtick or `: `.
 
 ## Finding things
 
-System docs live in `bundle/` (OKF 0.3). `OKF_BUNDLE` is a directory path, never a registry key; no bundle registration is needed. Do not preload the whole bundle. Use your read tool for Markdown; use `kb` (`bundle/documentation/kb.md`) for context, discovery and checks. If sysop supplies a KB command path, use it for those commands.
+`AGENTS.md` has the basics. `OKF_BUNDLE` is a directory path, never a registry key. `bundle/documentation/kb.md` describes `kb`.
 
-1. **Orient:** Open `index.md` under `OKF_BUNDLE` (default: `bundle/`) with your read tool, then open only the relevant sub-indexes.
-2. **Locate:** If the indexes do not identify the files you need, use `kb scan --grep "<text>"`, then read selected concepts. `kb scan` delegates to the `okf-consume` skill's scanner (`OKF_SCANNER` overrides its path); it supports type/tag filters and trust/freshness audits, e.g. `kb scan --type Finding --tag open`. Results are inventories, not ranked, token-budgeted snippets. `--grep` is a literal case-insensitive substring match over the full file. `--current` includes stable/draft concepts even if stale or tagged resolved; it is not an open-findings filter.
-3. **Verify:** Open only the relevant concepts directly with your read tool; inventory metadata is for discovery, not verification. When answering from the bundle, follow `okf-consume` if available. Cite the supporting concepts and report their provenance, trust tier, lifecycle status and freshness.
-4. Scripts are not in the bundle. They live in the `scripts/` directory of this repository, outside `bundle/` (path in `users/<login>.md`), and are documented in `bundle/resolutions/` as concepts of `type: Resolution`. Discover only those with `kb resolutions "<text>"` or `kb scan --type Resolution --grep "<text>"`; there is no token budget. Open a script file only when running or changing it. Explanations for the human reader (the `sysop` wrapper, reference copies of other scripts) are `type: Documentation` in `bundle/documentation/`.
-5. Findings (something wrong, risky or worth a decision) are concepts of `type: Finding` in `bundle/findings/`. State (`open`, `accepted`, `resolved`) and severity (`high`, `medium`, `low`) are tags. List them with `kb findings [tag ...]`, e.g. `kb findings open high`. Discovery does not implicitly hide resolved findings; select `open` or `resolved` tags explicitly. To close one, change its state tag and write its Resolution section. `resolved` always links the resolution that fixed it (`/resolutions/<name>.md`), and that resolution links the finding back. `accepted` gives the reason. `kb check` rejects a resolved finding without that link in both directions.
-6. Use `bundle/log.md` only for history questions.
+1. **Locate:** `kb scan` delegates to the `okf-consume` skill's scanner (`OKF_SCANNER` overrides its path); it supports type/tag filters and trust/freshness audits, e.g. `kb scan --type Finding --tag open`. Results are inventories, not ranked, token-budgeted snippets. `--grep` is a literal case-insensitive substring match over the full file. `--current` includes stable/draft concepts even if stale or tagged resolved; it is not an open-findings filter.
+2. **Verify:** Open only the relevant concepts directly with your read tool; inventory metadata is for discovery, not verification. When answering from the bundle, follow `okf-consume` if available. Cite the supporting concepts and report their provenance, trust tier, lifecycle status and freshness.
+3. Scripts are not in the bundle. They live in the `scripts/` directory of this repository, outside `bundle/` (path in `users/<login>.md`), and are documented in `bundle/resolutions/` as concepts of `type: Resolution`. Discover only those with `kb resolutions "<text>"` or `kb scan --type Resolution --grep "<text>"`; there is no token budget. Open a script file only when running or changing it. Explanations for the human reader (the `sysop` wrapper, reference copies of other scripts) are `type: Documentation` in `bundle/documentation/`.
+4. Findings (something wrong, risky or worth a decision) are concepts of `type: Finding` in `bundle/findings/`. State (`open`, `accepted`, `resolved`) and severity (`high`, `medium`, `low`) are tags. List them with `kb findings [tag ...]`, e.g. `kb findings open high`. Discovery does not implicitly hide resolved findings; select `open` or `resolved` tags explicitly. To close one, change its state tag and write its Resolution section. `resolved` always links the resolution that fixed it (`/resolutions/<name>.md`), and that resolution links the finding back. `accepted` gives the reason. `kb check` rejects a resolved finding without that link in both directions.
+5. Use `bundle/log.md` only for history questions.
 
 Use `kb scan --json` only for scripting (metadata in `.concepts[]`). The old search commands `find`, `explore`, `sources`, `json` and `text` are retired; do not use their flags or `.sources[]` schema.
 
 ## Commits
 
-Commit user-verified changes to the bundle. The repository tracks only `bundle/` and `scripts/`; `sysop-init` sets that up and enables `kb check` before each commit. A hook adds the trailer `Pi-Session: <id>` from `$PI_SESSION_ID`, so commit from your bash tool and never remove or invent that line. To find the session behind a change, use `git log --grep "Pi-Session: <id>"`. Scripts live in `scripts/` of this same repository: commit user-verified scripts there, never into `bundle/`.
-
-Only the project directory is the repository: run `git` from there, never `git -C ~`. `/etc` is tracked separately by etckeeper and needs root.
+Commit user-verified changes to the bundle. A hook runs `kb check` before each commit. Another adds the trailer `Pi-Session: <id>` from `$PI_SESSION_ID`, so commit from your bash tool and never remove or invent that line. To find the session behind a change, use `git log --grep "Pi-Session: <id>"`. Scripts live in `scripts/` of this same repository: commit user-verified scripts there, never into `bundle/`.
