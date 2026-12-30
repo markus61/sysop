@@ -92,7 +92,7 @@ How the agent asks depends on the launcher:
 |----------|-----------|
 | `sysop` | Plain text, answered with `sysop --answer "<text>"`. No dialogs. |
 | `pi`, pi-gui | `ask_user` if an extension provides it (sysop does not), otherwise numbered options in the chat. |
-| Pi Roam | Numbered options in the chat, or a widget for several choices at once. |
+| Pi Roam | Pi Roam's own question with answer buttons, or a widget for a form. |
 
 An answer never replaces the confirmation in `sysop-sudo`, and an unanswered
 question is not consent.

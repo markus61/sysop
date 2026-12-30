@@ -38,10 +38,12 @@ export function instructions(project: Project, machine: string, thisDevice: bool
 		`sysop runs in Pi Roam here. \`$PI_SESSION_ID\` is set in your bash tool. Terminal tools can't open or type into ` +
 		"a terminal in this session: root steps are confirmed by the operator alone. The result of a root step arrives " +
 		"in this session by itself while the session is open; if it was closed, it arrives when it is opened again.\n\n" +
-		"Ask the user in the chat, with numbered options and your recommendation, then end your turn: the answer is their " +
-		"next message. For several choices at once, or a form, make a widget instead if you have the widget tools: it " +
-		"sends the choices with `pi.send` when the user presses its button. Never end with `Needs answer:`, which is for " +
-		"the shell. A choice made in the chat or a widget never replaces the operator's confirmation in `sysop-sudo`.";
+		"Ask the user with `tools.pi__things__workspace__ask({ question, choices, why })` in a `codemode` script: it shows " +
+		"buttons for `choices` (2 to 10; leave them out for a written answer). Mark your recommendation in its choice, if " +
+		"you have one. Don't repeat the question or its options as text. Then end your turn: the answer arrives in this " +
+		"conversation. Make a widget only for a form or several linked choices. Ask in the chat, with numbered options, " +
+		"only if that tool is missing or fails. Never end with `Needs answer:`, which is for the shell. No answer given " +
+		"here replaces the operator's confirmation in `sysop-sudo`.";
 	if (thisDevice && project.instructed) return common;
 	const target = thisDevice
 		? `Needs root: sysop-sudo --sysop-path ${quote(project.root)} <script-name>`

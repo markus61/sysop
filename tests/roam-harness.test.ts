@@ -115,7 +115,7 @@ it("gives the rules, the session ID, the instructions, and no terminal", async (
 	assert.match(rules, /^<sysop>/);
 	assert.match(rules, /## Root privileges/);
 	assert.match(rules, /## Asking the user/);
-	assert.match(rules, /Ask the user in the chat, with numbered options/);
+	assert.match(rules, /Ask the user with `tools\.pi__things__workspace__ask\(/);
 	assert.doesNotMatch(rules, /sysop --answer/);
 	assert.ok(rules.includes(`sysop-sudo --sysop-path ${project} <script-name>`));
 	assert.doesNotMatch(rules, /@[A-Z]+@/);
@@ -123,6 +123,15 @@ it("gives the rules, the session ID, the instructions, and no terminal", async (
 	assert.match(bash!.text, new RegExp(`id=${h.session}`));
 	assert.match(skill!.text, /\d{4}/);
 	assert.match(terminal!.text, /agents don't use terminals in a sysop project/);
+});
+
+it("names a tool for questions that Pi Roam has", async () => {
+	h.respond([
+		script('return (await tools.pi__things__workspace__ask({ question: "Which?", choices: ["Red", "Blue"], why: "To know." })).status'),
+		say("Asked."),
+	]);
+	assert.equal((await h.ask("Ask me.", context)).status, "done");
+	assert.match(h.results().at(-1)!.text, /open/);
 });
 
 it("brings a result into the session once, and only then removes it", async () => {

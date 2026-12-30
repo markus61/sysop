@@ -12,7 +12,7 @@ runs Pi.
 - **Rules.** In a sysop project the agent gets the sysop rules, the hand-over command for that machine, and
   `$PI_SESSION_ID` in bash. A project is a folder with `bundle/` and `scripts/`, found from the session's working folder
   upwards.
-- **Questions.** The agent asks in the chat, or with a widget for several choices at once. In a shell, `sysop` asks in
+- **Questions.** The agent asks with Pi Roam's own question buttons, or with a widget for a form. In a shell, `sysop` asks in
   plain text instead. Root steps are still confirmed in `sysop-sudo` only.
 - **Instructions.** `sysop__roam__rules__read` gives agents `sysop-root-change`, `sysop-docs` and `INIT.md` on demand.
   Switch it under Agent tools in a place's Settings.

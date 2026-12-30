@@ -104,8 +104,8 @@ assert.ok(instructions(found, "My server", false).includes(`ssh -t ${host} sysop
 assert.ok(!instructions(found, "This device", true).includes("## Root privileges"));
 // Every session in Pi Roam learns how to ask there, and none gets the shell's way of asking.
 for (const rules of [remote, instructions(found, "This device", true)]) {
-	assert.match(rules, /Ask the user in the chat, with numbered options/);
-	assert.match(rules, /never replaces the operator's confirmation in `sysop-sudo`/);
+	assert.match(rules, /Ask the user with `tools\.pi__things__workspace__ask\(/);
+	assert.match(rules, /No answer given here replaces the operator's confirmation in `sysop-sudo`/);
 	assert.ok(!rules.includes("sysop --answer"));
 }
 assert.ok(remote.includes("## Asking the user"));

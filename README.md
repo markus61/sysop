@@ -83,7 +83,7 @@ Run `sysop-init --update` after saving local changes so direct Pi sessions also
 see the current rules.
 
 How the agent asks depends on what started it: `sysop` asks in plain text, `pi`
-and pi-gui can use dialogs, and Pi Roam uses the chat or a widget. No answer
+and pi-gui can use dialogs, and Pi Roam shows answer buttons. No answer
 there replaces the confirmation in `sysop-sudo`.
 
 The non-interactive wrapper disables `ask_user` and intercepts ordinary calls
