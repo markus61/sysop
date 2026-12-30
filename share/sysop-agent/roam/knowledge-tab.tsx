@@ -1,5 +1,5 @@
 // The Knowledge tab: a search box over the bundle of the machine and folder the conversation works in. The machine's
-// `kb` searches; the tab lists the names of what it found, of the types picked (none: of any), and a name opens its page in the tab (`knowledge-page.tsx`).
+// `kb` searches; the tab lists the names of what it found, of the types picked, findings also by state (none: of any), and a name opens its page in the tab (`knowledge-page.tsx`).
 // The page shown is the tab's piece of the address, so the browser's Back works, and other parts of the session open pages
 // here (`open-pages.tsx`). The tab's own Back goes through the pages opened in it, then to the names.
 import { Dropdown, Text } from "@earendil-works/elanor-react";
@@ -21,7 +21,7 @@ import {
 import { useConversationLocation } from "@earendil-works/pi-roam/v1/web/sessions";
 import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useEffectEvent, useState } from "react";
-import { type Found, Knowledge, QUERY_MAX } from "./knowledge.ts";
+import { type Found, isFinding, Knowledge, type Pick, QUERY_MAX, STATES } from "./knowledge.ts";
 import type { PageSpot } from "./contract.web.ts";
 import { KnowledgePage } from "./knowledge-page.tsx";
 import { messages } from "./messages.ts";
@@ -75,9 +75,9 @@ function Search({
 	const action = useAction(hold.kind === "ready" ? hold.held : undefined);
 	const [typed, setTyped] = useState("");
 	const query = typed.trim();
-	const [types, setTypes] = useState<readonly string[]>([]);
+	const [picks, setPicks] = useState<readonly Pick[]>([]);
 	// What is asked, as one value: an answer counts for it alone. Types alone list all their concepts.
-	const asked = query === "" && types.length === 0 ? undefined : JSON.stringify([query, types]);
+	const asked = query === "" && picks.length === 0 ? undefined : JSON.stringify([query, picks]);
 	const [answer, setAnswer] = useState<Answer>();
 	const project = useProject(session, at);
 	const page = route.value;
@@ -99,7 +99,7 @@ function Search({
 	};
 	const search = useEffectEvent((signal: AbortSignal) =>
 		action.overlap((ctx) =>
-			knowledge!.search({ folder: at.folder, query, types: [...types] }, withAbortSignal(signal, ctx)),
+			knowledge!.search({ folder: at.folder, query, picks: [...picks] }, withAbortSignal(signal, ctx)),
 		),
 	);
 	const ready = knowledge !== undefined;
@@ -140,10 +140,10 @@ function Search({
 					folder={at.folder}
 					knowledge={knowledge}
 					onPick={(picked) => {
-						setTypes(picked);
+						setPicks(picked);
 						toNames();
 					}}
-					picked={types}
+					picked={picks}
 				/>
 			)}
 			{page === undefined ? (
@@ -171,17 +171,20 @@ function Search({
 	);
 }
 
-/** The bundle's types to pick from, several at once; none picked: all count. Nothing while the bundle has none. */
+/**
+ * The bundle's types to pick from, and under findings their states; several at once, each adding to what is found; none
+ * picked: all count. Nothing while the bundle has none.
+ */
 function Types({
 	knowledge,
 	folder,
 	picked,
 	onPick,
 }: {
-	readonly knowledge: Pick<PlainAccess<typeof Knowledge>, "types">;
+	readonly knowledge: PlainAccess<typeof Knowledge>;
 	readonly folder: string;
-	readonly picked: readonly string[];
-	readonly onPick: (types: readonly string[]) => void;
+	readonly picked: readonly Pick[];
+	readonly onPick: (picks: readonly Pick[]) => void;
 }) {
 	const { t } = useMessages(messages);
 	const popup = usePopup();
@@ -199,18 +202,23 @@ function Types({
 		return () => aborted.abort();
 	}, []);
 	if (types.length === 0) return null;
+	const offered = types.flatMap((type): Pick[] => [
+		{ type },
+		...(isFinding(type) ? STATES.map((state) => ({ type, state })) : []),
+	]);
+	const words = (pick: Pick) => (pick.state === undefined ? pick.type : t("inState", pick.type, pick.state));
 	return (
 		<Dropdown.Root<string, true>
 			multiple
 			onOpenChange={popup.onOpenChange}
-			onValueChange={(next) => onPick(types.filter((type) => next.includes(type)))}
+			onValueChange={(next) => onPick(offered.filter((pick) => next.includes(keyOf(pick))))}
 			open={popup.open}
-			value={[...picked]}
+			value={picked.map(keyOf)}
 		>
 			<Dropdown.Control>
 				<Dropdown.Trigger aria-label={t("types")} data-sysop-types="">
 					<Dropdown.Value>
-						{(value: readonly string[]) => (value.length === 0 ? t("allTypes") : value.join(", "))}
+						{() => (picked.length === 0 ? t("allTypes") : picked.map(words).join(", "))}
 					</Dropdown.Value>
 					<Dropdown.Icon />
 				</Dropdown.Trigger>
@@ -220,9 +228,9 @@ function Types({
 				<Dropdown.Positioner>
 					<Dropdown.Popup>
 						<Dropdown.List>
-							{types.map((type) => (
-								<Dropdown.Item data-sysop-type={type} key={type} value={type}>
-									<Dropdown.ItemText>{type}</Dropdown.ItemText>
+							{offered.map((pick) => (
+								<Dropdown.Item data-sysop-type={keyOf(pick)} key={keyOf(pick)} value={keyOf(pick)}>
+									<Dropdown.ItemText>{words(pick)}</Dropdown.ItemText>
 									<Dropdown.ItemIndicator />
 								</Dropdown.Item>
 							))}
@@ -233,6 +241,9 @@ function Types({
 		</Dropdown.Root>
 	);
 }
+
+/** A pick as the dropdown's value: a type has no line break. */
+const keyOf = ({ type, state }: Pick) => (state === undefined ? type : `${type}\n${state}`);
 
 const NO_PROJECT: ProjectAt = { kind: "none" };
 

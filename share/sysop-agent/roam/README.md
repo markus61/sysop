@@ -16,11 +16,20 @@ runs Pi.
   Switch it under Agent tools in a place's Settings.
 - **Knowledge.** A tab in a session's area (its "+" menu) with a search box. The text goes to `kb scan --grep` on the
   machine the conversation works on, which looks for it literally, in any case, in the whole bundle. The bundle's
-  types can be picked below it, several at once; none picked, all count, and types without a text list all of theirs.
+  types can be picked below it, and findings also by state (open, accepted, resolved), several at once, each adding
+  its own. None picked, all count. Types without a text list all of theirs.
   The tab lists the names of the concepts found; a name opens its page, and links between pages work. Under a page's
-  title stand its status, who checked it, whether it is out of date and when it changed, as `kb` on that machine judges
-  it. Searching takes Use on the machine, as a terminal there does. Pages are read through Pi Roam's own file access.
-  Nothing is kept.
+  title stand its type, its status, who checked it, whether it is out of date and when it changed, as `kb` on that machine judges
+  it. A concept that no person has reviewed since its last change, and that isn't deprecated, has a sign-off button at
+  the bottom. It adds a `verified` entry by `human:<user>` to the page, with the user Pi Roam works as on that machine.
+  It changes nothing else and commits nothing. If the page changed since it was opened, it is shown again first.
+  An open finding also has a Fix button. It starts a session beside this one, in the finding's project on its machine,
+  sends it the Fix prompt and opens it.
+  Searching and signing off take Use on the machine, as a terminal there does. Pages are read through Pi Roam's own file access.
+  Nothing else is kept.
+- **Fix prompt.** What the Fix button sends: Fix prompt in Global's Settings. Override it in a place's Settings to use
+  another one there, or disable it there to have no Fix button. `{finding}` stands for the finding's file, such as
+  `bundle/findings/no-swap.md`, and `{title}` for its title. An empty text brings back the built-in one.
 - **Markdown files.** In a session that works in a sysop project, the project's `.md` files open in the Knowledge tab
   wherever they are pressed: a file's chip in the chat, a path in a step, a row of the Files pane. All other files open
   in Pi Roam's File pane. Pi Roam has no setting for this, so the plugin puts itself before the session's opener

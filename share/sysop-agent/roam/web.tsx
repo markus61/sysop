@@ -1,9 +1,10 @@
 import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
-import { CheckRow, DescriptionIcon, SearchIcon } from "@earendil-works/pi-roam/v1/web";
+import { BuildIcon, CheckRow, DescriptionIcon, SearchIcon, thingPage } from "@earendil-works/pi-roam/v1/web";
 import { switchesPage } from "@earendil-works/pi-roam/v1/web/harness";
 import { SessionParts, sidePart } from "@earendil-works/pi-roam/v1/web/transcript";
-import { RULES_SWITCHES, RulesKind } from "./contract.ts";
+import { FixPromptKind, RULES_SWITCHES, RulesKind } from "./contract.ts";
 import { KnowledgePane, knowledgeRoute } from "./contract.web.ts";
+import { FIX_PROMPT_READ, FixPromptMake, FixPromptSettings } from "./fix-prompt-settings.tsx";
 import { KnowledgeTab } from "./knowledge-tab.tsx";
 import { messages } from "./messages.ts";
 import { OpenPages } from "./open-pages.tsx";
@@ -21,6 +22,15 @@ export default defineFacet((_host, self) => {
 			keepMounted: true, // the search stays while another tab shows
 		}),
 	]);
+	thingPage(self, FixPromptKind, {
+		title: messages.message("fixPrompt"),
+		icon: BuildIcon,
+		views: [],
+		configuration: true,
+		make: { component: FixPromptMake },
+		settings: { component: FixPromptSettings, read: FIX_PROMPT_READ },
+		hiddenLine: messages.message("fixPromptHidden"),
+	});
 	switchesPage(self, RulesKind, {
 		makeRow: CheckRow,
 		title: messages.message("kindTitle"),

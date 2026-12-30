@@ -1,8 +1,8 @@
 // The Pi Roam plugin in a real session worker on Pi Roam's own test server, with the real sysop-results and a scripted
 // model. Needs Pi Roam's packages; tests/roam.sh explains how to run it.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { after, before, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, type FolderPath, type ThingId, until } from "@earendil-works/pi-roam/v1";
@@ -21,7 +21,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 
-import { Knowledge } from "./plugin/knowledge.ts";
+import { Knowledge, type Pick } from "./plugin/knowledge.ts";
 
 const PLUGIN = process.env.SYSOP_ROAM_PLUGIN!;
 const home = mkdtempSync(join(tmpdir(), "sysop-roam-"));
@@ -58,11 +58,11 @@ function concept(name: string, title: string, text: string) {
 	writeFileSync(join(project, `bundle/${name}.md`), `---\n${frontmatter}\n---\n\n${text}\n`);
 }
 /** The names `who` finds for `query` in `folder`. */
-const search = (who: PagePerson, query: string, folder = join(project, "scripts"), types: string[] = []) =>
+const search = (who: PagePerson, query: string, folder = join(project, "scripts"), picks: Pick[] = []) =>
 	t.host.root(
 		async (ctx) => {
 			const knowledge = await ctx.get(Knowledge, { workspace: h.workspace, machine: machine as MachineId });
-			const found = await knowledge.search({ folder, query, types }, ctx);
+			const found = await knowledge.search({ folder, query, picks }, ctx);
 			return found.kind === "found" ? found.concepts.map(({ title }) => title) : found.kind;
 		},
 		context,
@@ -174,12 +174,26 @@ it("keeps a search to the types picked, all of them when none is", async () => {
 	page("two", "Inventory");
 	page("three", "Finding");
 	const me = await owner(t, context);
-	const picky = async (types: string[], query = "picky") => (await search(me, query, project, types) as string[]).sort();
+	const picky = async (types: string[], query = "picky") =>
+		((await search(me, query, project, types.map((type) => ({ type })))) as string[]).sort();
 	assert.deepEqual(await picky([]), ["one", "three", "two"]);
 	assert.deepEqual(await picky(["Runbook", "Inventory"]), ["one", "two"]);
 	assert.deepEqual(await picky(["Runbook"], ""), ["one"], "types alone list all of theirs");
 	assert.deepEqual(await picky(["Runbook"], "zram"), []);
 	assert.deepEqual(await picky(["--json"]), []);
+	// Findings by state, together with other types: each pick adds its own.
+	const tagged = (name: string, type: string, tags: string) =>
+		writeFileSync(join(project, `bundle/${name}.md`), `---\ntype: ${type}\ntitle: ${name}\ntags: ${tags}\n---\n\nstately\n`);
+	tagged("leak", "Finding", "[finding, open, high]");
+	tagged("dust", "Finding", "[finding, Accepted, low]");
+	tagged("fixed", "Finding", "[finding, resolved, low]");
+	tagged("decoy", "Inventory", "[open]");
+	const stately = async (...picks: Pick[]) => ((await search(me, "stately", project, picks)) as string[]).sort();
+	const finding = (state: "open" | "accepted" | "resolved"): Pick => ({ type: "Finding", state });
+	assert.deepEqual(await stately(finding("open")), ["leak"]);
+	assert.deepEqual(await stately(finding("open"), finding("accepted")), ["dust", "leak"]);
+	assert.deepEqual(await stately(finding("resolved"), { type: "Inventory" }), ["decoy", "fixed"]);
+	assert.deepEqual(await stately(finding("open"), { type: "Finding" }), ["dust", "fixed", "leak"]);
 	const types = await t.host.root(
 		async (ctx) => {
 			const knowledge = await ctx.get(Knowledge, { workspace: h.workspace, machine: machine as MachineId });
@@ -207,13 +221,88 @@ it("tells how far to trust a page, as kb judges it", async () => {
 			{ principal: me },
 		);
 	assert.deepEqual(await facts("old.md"), {
-		status: "draft", trust: "unverified", stale: true, changed: "2019-05-04T10:00:00Z",
+		type: "Finding", open: false, status: "draft", trust: "unverified", stale: true, changed: "2019-05-04T10:00:00Z", signer: userInfo().username, reviewers: [],
 	});
 	assert.deepEqual(await facts("checked.md"), {
-		status: "stable", trust: "human-reviewed", stale: false, changed: "2026-01-01",
+		type: "Finding", open: false, status: "stable", trust: "human-reviewed", stale: false, changed: "2026-01-01", signer: userInfo().username, reviewers: ["eda"],
 	});
+	// Named: each person once, and only for the text as it is now.
+	page("many", `generated: { by: "pi/x", at: "2026-01-02T00:00:00Z" }
+verified:
+  - { by: "human:early", at: "2026-01-01T00:00:00Z" }
+  - { by: "human:eda", at: "2026-01-02" }
+  - { by: "process:ci", at: "2026-01-03T00:00:00Z" }
+  - { by: "human:bo", at: 2026-01-03T00:00:00Z }
+  - { by: "human:eda", at: "2026-01-04T00:00:00Z" }`);
+	assert.deepEqual(((await facts("many.md")) as { reviewers: string[] }).reviewers, ["eda", "bo"]);
 	assert.equal(await facts("index.md"), null);
 	assert.equal(await facts("../secret.md"), null);
+});
+
+it("signs a page off as the machine's user, and changes nothing else", async () => {
+	const me = await owner(t, context);
+	const as = <T>(who: PagePerson, call: (knowledge: any, ctx: any) => Promise<T>) =>
+		t.host.root(
+			async (ctx) => call(await ctx.get(Knowledge, { workspace: h.workspace, machine: machine as MachineId }), ctx),
+			context,
+			{ principal: who },
+		);
+	const folder = join(project, "bundle");
+	const file = join(folder, "sign.md");
+	const signOff = (text: string, path = "sign.md", who = me) =>
+		as(who, (knowledge, ctx) => knowledge.signOff({ folder, path, text }, ctx));
+	const entry = `{ by: "human:${userInfo().username}", at: "TIME" }`;
+	const old = '{ by: "process:ci", at: "2020-01-01T00:00:00Z" }';
+	const head = 'type: Finding # kept\ngenerated: { by: "pi/x", at: "2026-01-01T00:00:00Z" }\n';
+	const forms: [string, string][] = [
+		["", `verified:\n  - ${entry}\n`],
+		["verified: []\ntitle: x\n", `verified: [${entry}]\ntitle: x\n`],
+		["verified:\ntitle: x\n", `verified: [${entry}]\ntitle: x\n`],
+		[`verified: [${old}]\n`, `verified: [${old}, ${entry}]\n`],
+		[`verified: ${old}\n`, `verified: [${old}, ${entry}]\n`],
+		[`verified:\n- ${old}\n\ntitle: x\n`, `verified:\n- ${old}\n- ${entry}\n\ntitle: x\n`],
+		[
+			"verified:\n  - by: process:ci\n    at: 2020-01-01\ntitle: x\n",
+			`verified:\n  - by: process:ci\n    at: 2020-01-01\n  - ${entry}\ntitle: x\n`,
+		],
+		[
+			"verified:\n  by: process:ci\n  at: 2020-01-01\ntitle: x\n",
+			`verified:\n  - by: process:ci\n    at: 2020-01-01\n  - ${entry}\ntitle: x\n`,
+		],
+	];
+	const body = "---\n\nverified: no\n\n---\nÄ end";
+	for (const nl of ["\n", "\r\n"])
+		for (const [before, after] of forms) {
+			const text = `---\n${head}${before}${body}`.replaceAll("\n", nl);
+			writeFileSync(file, text);
+			assert.equal(await signOff(text), "signed", before);
+			const now = readFileSync(file, "utf8").replace(/(human:[^"]+", at: ")[^"]+/, "$1TIME");
+			assert.equal(now, `---\n${head}${after}${body}`.replaceAll("\n", nl));
+			const facts = (await as(me, (knowledge, ctx) => knowledge.facts({ folder, path: "sign.md" }, ctx))) as {
+				trust: string;
+				reviewers: string[];
+			};
+			assert.equal(facts.trust, "human-reviewed");
+			assert.deepEqual(facts.reviewers, [userInfo().username]);
+		}
+	// What isn't signed isn't touched.
+	const refused = async (text: string, answer: string, read = text) => {
+		writeFileSync(file, text);
+		assert.equal(await signOff(read), answer);
+		assert.equal(readFileSync(file, "utf8"), text);
+	};
+	await refused("---\ntype: Finding\n---\nnew\n", "changed", "---\ntype: Finding\n---\nold\n");
+	await refused('---\ntype: Finding\ngenerated: { by: "pi/x", at: "2999-01-01T00:00:00Z" }\n---\n', "future");
+	await refused("---\n{ type: Finding }\n---\n", "unsupported");
+	await refused("---\ntitle: no concept\n---\n", "unsupported");
+	await refused("# No frontmatter\n", "unsupported");
+	const outside = "---\ntype: Finding\n---\n";
+	writeFileSync(join(project, "outside.md"), outside);
+	await assert.rejects(signOff(outside, "../outside.md"), /sysop: /);
+	assert.equal(readFileSync(join(project, "outside.md"), "utf8"), outside);
+	const guest = await person(t, { name: "Guest" }, context);
+	await assert.rejects(signOff(outside, "sign.md", guest));
+	rmSync(file);
 });
 
 it("says why a search failed", async () => {

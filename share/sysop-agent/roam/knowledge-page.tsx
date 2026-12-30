@@ -11,7 +11,8 @@ import { appendedPath, lastName, parentPath, pathBelow, type SessionId, withAbor
 import { Files } from "@earendil-works/pi-roam/v1/files";
 import { ArrowBackIcon, ErrorLine, NotAvailable, useAction, useHeld, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { createContext, type ReactNode, use, useEffect, useEffectEvent, useMemo, useState } from "react";
-import { type Facts, Knowledge } from "./knowledge.ts";
+import { type Finding, FixFinding } from "./fix-finding.tsx";
+import { type Facts, Knowledge, needsSignOff, type SignedOff } from "./knowledge.ts";
 import type { PageSpot } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import { linkedPage, pageOf } from "./page.ts";
@@ -73,6 +74,21 @@ export function KnowledgePage({
 	const action = useAction(hold.kind === "ready" ? hold.held : undefined);
 	const [loaded, setLoaded] = useState<Loaded>();
 	const place = placeOf(path, project);
+	const { facts, again, signing, signOff } = useFacts(session, machine, place);
+	const [outcome, setOutcome] = useState<SignedOff>();
+	const [reading, setReading] = useState(0);
+	const sign = async (text: string) => {
+		setOutcome(undefined);
+		const result = await signOff(text);
+		if (result.kind !== "done") return;
+		setOutcome(result.value);
+		again();
+		// Only what is on screen can be signed: another text is shown first.
+		if (result.value === "changed") {
+			setLoaded(undefined);
+			setReading((before) => before + 1);
+		}
+	};
 	const read = useEffectEvent((file: string, signal: AbortSignal) =>
 		action.overlap((ctx) => files!.read({ path: file }, withAbortSignal(signal, ctx))),
 	);
@@ -91,7 +107,7 @@ export function KnowledgePage({
 			);
 		});
 		return () => aborted.abort();
-	}, [ready, path]);
+	}, [ready, path, reading]);
 	return (
 		<div data-sysop-page={place.path} style={PAGE}>
 			<div>
@@ -112,7 +128,7 @@ export function KnowledgePage({
 					<Text>{t("notText")}</Text>
 				) : (
 					<PageText
-						facts={place.concepts ? <PageFacts machine={machine} place={place} session={session} /> : null}
+						facts={place.concepts ? <PageFacts answer={facts} /> : null}
 						onOpen={(linked) => {
 							const full = appendedPath(place.base, linked);
 							if (full !== undefined) onOpen(full);
@@ -122,6 +138,25 @@ export function KnowledgePage({
 					/>
 				)}
 			</div>
+			{loaded?.kind !== "text" || !place.concepts ? null : (
+				<Foot
+					finding={
+						project.kind === "found" && facts && facts !== "failed" && facts.open
+							? {
+									project: { machine, folder: project.root as Finding["project"]["folder"] },
+									file: `bundle/${place.path}`,
+									title: pageOf(loaded.text).title ?? place.path,
+								}
+							: undefined
+					}
+					session={session}
+					error={signing.error}
+					onSign={() => void sign(loaded.text)}
+					outcome={outcome}
+					pending={signing.pending}
+					signer={facts && facts !== "failed" && needsSignOff(facts) ? facts.signer : undefined}
+				/>
+			)}
 		</div>
 	);
 }
@@ -154,30 +189,23 @@ function PageText({
 	);
 }
 
-/**
- * How far to trust the page, in one line under its title: its status, who checked it, whether it is out of date, when it
- * changed. The machine's kb judges it, as for the agents. Nothing for a page that is no concept.
- */
-function PageFacts({
-	session,
-	machine,
-	place,
-}: {
-	readonly session: SessionId;
-	readonly machine: PageSpot["machine"];
-	readonly place: Place;
-}) {
-	const { t } = useMessages(messages);
+/** What kb says of a page: `undefined` while asked, `null` for one that is no concept. */
+type FactsAnswer = Facts | null | undefined | "failed";
+
+/** The facts of the page at `place`, asked again by `again`, and its sign-off. */
+function useFacts(session: SessionId, machine: PageSpot["machine"], place: Place) {
 	const hold = useHeld(Knowledge, { workspace: session, machine }, NO_MEMBERS);
 	const knowledge = hold.kind === "ready" ? hold.held.plain : undefined;
 	const action = useAction(hold.kind === "ready" ? hold.held : undefined);
-	const [answer, setAnswer] = useState<Facts | null | "failed">();
+	const signing = useAction(hold.kind === "ready" ? hold.held : undefined);
+	const [answer, setAnswer] = useState<FactsAnswer>();
+	const [round, setRound] = useState(0);
 	const ask = useEffectEvent((signal: AbortSignal) =>
 		action.overlap((ctx) =>
 			knowledge!.facts({ folder: place.base, path: place.path }, withAbortSignal(signal, ctx)),
 		),
 	);
-	const ready = knowledge !== undefined;
+	const ready = knowledge !== undefined && place.concepts;
 	useEffect(() => {
 		if (!ready) return;
 		const aborted = new AbortController();
@@ -185,13 +213,84 @@ function PageFacts({
 			if (!aborted.signal.aborted) setAnswer(result.kind === "done" ? result.value : "failed");
 		});
 		return () => aborted.abort();
-	}, [ready]);
-	if (answer === null) return null;
+	}, [ready, round]);
 	const refused = hold.kind === "failed" || hold.kind === "unavailable";
+	return {
+		facts: refused ? ("failed" as const) : answer,
+		again: () => setRound((before) => before + 1),
+		signing,
+		signOff: (text: string) =>
+			signing.run((ctx) => knowledge!.signOff({ folder: place.base, path: place.path, text }, ctx)),
+	};
+}
+
+/** The foot of a page: Fix for an open finding; for one that waits for a person's sign-off that button, and what became of it. */
+function Foot({
+	session,
+	finding,
+	signer,
+	outcome,
+	pending,
+	error,
+	onSign,
+}: {
+	readonly session: SessionId;
+	/** The open finding the page is, if it is one. */
+	readonly finding: Finding | undefined;
+	/** The account it is signed as; none: the page waits for no sign-off. */
+	readonly signer: string | undefined;
+	readonly outcome: SignedOff | undefined;
+	readonly pending: boolean;
+	readonly error: string | undefined;
+	readonly onSign: () => void;
+}) {
+	const { t } = useMessages(messages);
+	const signed = outcome === "signed";
+	const waits = signer !== undefined && !signed;
+	if (!waits && !signed && finding === undefined) return null;
+	return (
+		<div data-sysop-foot="" style={FOOT}>
+			<div aria-live="polite" style={{ flexBasis: "100%" }}>
+				{error !== undefined ? <ErrorLine text={error} /> : outcome === undefined ? null : (
+					<Text>{signed ? `${SEAL} ${t("signedOff")}` : t(NOT_SIGNED[outcome])}</Text>
+				)}
+			</div>
+			{finding === undefined ? null : <FixFinding finding={finding} session={session} />}
+			{!waits ? null : (
+				<Button
+					data-sysop-sign-off=""
+					iconStart={<span aria-hidden="true">{SEAL}</span>}
+					onClick={onSign}
+					pending={pending}
+					semantic="positive"
+					style={{ borderRadius: 999 }}
+				>
+					{t("signOff", signer)}
+				</Button>
+			)}
+		</div>
+	);
+}
+
+/** The seal of approval. */
+const SEAL = "🦭";
+const FOOT = { display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 8, textAlign: "center" } as const;
+const NOT_SIGNED = { changed: "signOffChanged", future: "signOffFuture", unsupported: "signOffUnsupported" } as const;
+
+/**
+ * What the page is and how far to trust it, in one line under its title: its type, its status, who checked it, whether it is out of date, when it
+ * changed. The machine's kb judges it, as for the agents. Nothing for a page that is no concept.
+ */
+function PageFacts({ answer }: { readonly answer: FactsAnswer }) {
+	const { t } = useMessages(messages);
+	if (answer === null) return null;
 	const words =
-		answer === "failed" || refused ? [t("noFacts")] : answer === undefined ? [] : [
+		answer === "failed" ? [t("noFacts")] : answer === undefined ? [] : [
+			answer.type,
 			answer.status in STATUS ? t(STATUS[answer.status as keyof typeof STATUS]) : answer.status,
-			t(TRUST[answer.trust]),
+			answer.trust === "human-reviewed" && answer.reviewers.length > 0
+				? t("reviewedBy", answer.reviewers.join(", "))
+				: t(TRUST[answer.trust]),
 			...(answer.stale ? [t("stale")] : []),
 			...(answer.changed !== null && !Number.isNaN(Date.parse(answer.changed)) ? [t("changed", answer.changed)] : []),
 		];
