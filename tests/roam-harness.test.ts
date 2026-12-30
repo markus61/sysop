@@ -114,6 +114,9 @@ it("gives the rules, the session ID, the instructions, and no terminal", async (
 	const rules = h.sections().get("sysop")!;
 	assert.match(rules, /^<sysop>/);
 	assert.match(rules, /## Root privileges/);
+	assert.match(rules, /## Asking the user/);
+	assert.match(rules, /Ask the user in the chat, with numbered options/);
+	assert.doesNotMatch(rules, /sysop --answer/);
 	assert.ok(rules.includes(`sysop-sudo --sysop-path ${project} <script-name>`));
 	assert.doesNotMatch(rules, /@[A-Z]+@/);
 	const [bash, skill, terminal] = h.results();

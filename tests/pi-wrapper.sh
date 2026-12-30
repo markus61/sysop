@@ -74,7 +74,9 @@ check_policy() {
   test "$supplied" = "$packaged"
   grep -Fq 'Needs root: sysop-sudo <script-name>' "$SYSOP_STATE_DIR/policy"
   if grep -Fq 'sysop --sudo' "$SYSOP_STATE_DIR/policy"; then return 1; fi
+  grep -q '^Launcher: sysop, shell mode' "$SYSOP_STATE_DIR/policy"
   grep -q 'Never use ask_user' "$SYSOP_STATE_DIR/policy"
+  grep -Fq 'Needs answer: sysop --answer' "$SYSOP_STATE_DIR/policy"
   grep -Fq "project copy: $skill" "$SYSOP_STATE_DIR/policy"
   # The long workflow is loaded on demand.
   if grep -q 'PI_SESSION_ID' "$SYSOP_STATE_DIR/policy"; then return 1; fi

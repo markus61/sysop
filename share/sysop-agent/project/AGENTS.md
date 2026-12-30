@@ -17,6 +17,16 @@ Before anything else, run `kb context`. It prints the cache files every agent mu
 
 Use them instead of probing the system. Never run `ls -la ~` or similar broad listings (a home directory can have hundreds of entries). They are caches: open the relevant file with your read tool and run its Verify command before relying on the cached fact, and fix it when it is wrong. If `users/<login>.md` is missing, create it from `users/index.md` and an existing user file once you know the facts. Keep machine facts out of `AGENTS.md` and user facts out of `localhost.md`.
 
+## Asking the user
+
+Your launcher decides how you ask. Its instructions win over this section, and only the current launcher counts: a session can be resumed in another one, so ignore how earlier turns asked.
+
+- `sysop` (shell): one-shot, no dialogs. It tells you how to ask.
+- Pi Roam: its sysop instructions tell you how to ask.
+- Anything else, such as `pi` or pi-gui, is interactive: use `ask_user` if it is in your tool list, otherwise ask in the chat with numbered options. Mark your recommendation.
+
+Everywhere: ask only when the answer changes what you do and no safe default exists, and finish independent work first. A cancelled, timed-out or unanswered question is neither consent nor a rejection, even if the tool tells you to assume something: do nothing that depends on the answer. An answer only picks an option. It never replaces the operator's confirmation in `sysop-sudo`.
+
 ## Documentation
 
 System docs live in `bundle/` (OKF 0.3, `OKF_BUNDLE` overrides the path), scripts in `scripts/`. Do not preload the whole bundle.

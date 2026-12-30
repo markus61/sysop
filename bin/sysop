@@ -199,7 +199,7 @@ agent_policy() {
   printf 'sysop project: %s\nRoot scripts directory: %s\nBundle directory: %s\nKB command (shell-escaped): %q\n' \
     "$SYSOP_PATH" "$SCRIPTS_DIR" "$OKF_BUNDLE" "$kb_bin"
   cat <<'EOF'
-You are running under sysop in non-interactive JSON mode. This invocation's
+Launcher: sysop, shell mode. You are running in non-interactive JSON mode. This invocation's
 workflow takes precedence over older project/session instructions about
 bundle retrieval, preparation approval, interactive questions or an agent server.
 Run Pi tools as the calling user; never impersonate a sysop Unix account.

@@ -9,7 +9,7 @@ description: Prepare, hand over and follow up a change that needs root on a mach
 
 ## Workflow
 
-1. **Prepare.** A user request for a root change authorizes the harness to prepare it on the user's behalf, without asking: the root script, its undo and its script concept, nothing else. Do not stop at "requires root" and do not ask whether to prepare. Ask only when a genuine ambiguity prevents safe preparation (under sysop in plain text with `Needs answer: sysop --answer "<your choice>"`, never through an interactive dialog).
+1. **Prepare.** A user request for a root change authorizes the harness to prepare it on the user's behalf, without asking: the root script, its undo and its script concept, nothing else. Do not stop at "requires root" and do not ask whether to prepare. Ask only when a genuine ambiguity prevents safe preparation (the way "Asking the user" in `AGENTS.md` and your launcher say).
 2. **Assess and hand over.** Give the risk assessment. Name the target and exact command, then stop.
 3. **Act on the result.** When the result arrives in the session or the user provides it, act as described under "After the root run".
 

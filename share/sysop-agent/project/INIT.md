@@ -49,9 +49,8 @@ Document **hardware and the operating system only**:
    instead of probing the machine.
 6. **Ask, don't guess, when it matters:** purpose of the machine, what to do
    with foreign existing documentation, which findings to turn into runbooks.
-   Follow `bundle/agents/sysop.md` if you run under `sysop` (no `question`
-   tool; end with `Needs answer: sysop --answer "<choice>"`). Finish all
-   work that does not depend on the answer first.
+   Ask the way "Asking the user" in `AGENTS.md` and your launcher say. Finish
+   all work that does not depend on the answer first.
 
 ## Step 0: Prerequisites
 

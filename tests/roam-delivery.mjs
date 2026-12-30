@@ -102,6 +102,13 @@ assert.ok(remote.includes(`ssh -t me@server sysop-sudo --sysop-path '${project}'
 assert.ok(remote.includes("## Root privileges") && !/@[A-Z]+@/.test(remote));
 assert.ok(instructions(found, "My server", false).includes(`ssh -t ${host} sysop-sudo`));
 assert.ok(!instructions(found, "This device", true).includes("## Root privileges"));
+// Every session in Pi Roam learns how to ask there, and none gets the shell's way of asking.
+for (const rules of [remote, instructions(found, "This device", true)]) {
+	assert.match(rules, /Ask the user in the chat, with numbered options/);
+	assert.match(rules, /never replaces the operator's confirmation in `sysop-sudo`/);
+	assert.ok(!rules.includes("sysop --answer"));
+}
+assert.ok(remote.includes("## Asking the user"));
 // A page: its title in each way YAML writes one line, footnotes as numbers outside code, and no frontmatter.
 const { linkedPage, pageOf } = await import(join(plugin, "page.ts"));
 const titled = (title) => pageOf(`---\ntype: X\ntitle: ${title}\n---\n\nbody\n`).title;

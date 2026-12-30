@@ -4,7 +4,7 @@ title: sysop
 description: Run Pi locally with sysop and run pinned root scripts with sysop-sudo on the execution host.
 tags: [documentation, sysop, wrapper, pi, sudo, undo]
 status: stable
-generated: { by: "pi/gpt-6.2-sol", at: "2026-12-15T18:22:02Z" }
+generated: { by: "pi/claude", at: "2026-12-30T15:49:28Z" }
 sources:
   - id: script
     resource: file://@SYSOP_BIN@
@@ -85,6 +85,17 @@ The overrides also support fixture repositories and test stubs.
 migration guidance. Non-interactive Pi runs exclude `ask_user` and follow the
 preparation and hand-off contract. The agent names the host and ends the
 handoff with `Needs root: sysop-sudo <script-name>`.[^script]
+
+How the agent asks depends on the launcher:
+
+| Launcher | Questions |
+|----------|-----------|
+| `sysop` | Plain text, answered with `sysop --answer "<text>"`. No dialogs. |
+| `pi`, pi-gui | `ask_user` if an extension provides it (sysop does not), otherwise numbered options in the chat. |
+| Pi Roam | Numbered options in the chat, or a widget for several choices at once. |
+
+An answer never replaces the confirmation in `sysop-sudo`, and an unanswered
+question is not consent.
 
 # Terminal confirmation
 
