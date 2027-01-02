@@ -1,3 +1,12 @@
+sysop (0.9.1) unstable; urgency=medium
+
+  * Document running root scripts from the dialog in Pi Roam: the steps, the
+    command it builds, when there is no button, what an interruption does,
+    and who can answer. Run sysop-init --update in existing projects to get
+    the page.
+
+ -- sysop maintainers <root@localhost>  Sat, 02 Jan 2027 20:06:46 +0100
+
 sysop (0.9.0) unstable; urgency=medium
 
   * Run root scripts from Pi Roam. "Run as root…" under the agent's
