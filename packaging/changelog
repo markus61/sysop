@@ -1,3 +1,14 @@
+sysop (0.9.0) unstable; urgency=medium
+
+  * Run root scripts from Pi Roam. "Run as root…" under the agent's
+    "Needs root:" line starts the unchanged sysop-sudo on that machine and
+    shows its question and sudo's password prompt in a dialog. Only people
+    who may use the machine can answer; agents can't. The password is not
+    stored or logged. A terminal works as before. Run sysop-init --update in
+    existing projects for the new wording of the rules.
+
+ -- sysop maintainers <root@localhost>  Sat, 02 Jan 2027 19:53:12 +0100
+
 sysop (0.8.1) unstable; urgency=medium
 
   * Ask with answer buttons in Pi Roam. The agent now uses Pi Roam's own
