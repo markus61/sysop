@@ -4,7 +4,7 @@ title: sysop
 description: Run Pi locally with sysop and run pinned root scripts with sysop-sudo on the execution host.
 tags: [documentation, sysop, wrapper, pi, sudo, undo]
 status: stable
-generated: { by: "pi/claude", at: "2026-12-30T15:49:28Z" }
+generated: { by: "pi/claude", at: "2027-01-02T19:05:29Z" }
 sources:
   - id: script
     resource: file://@SYSOP_BIN@
@@ -18,6 +18,9 @@ sources:
   - id: delivery
     resource: file:share/sysop-agent/roam/delivery.ts
     title: Result delivery in the Pi Roam plugin
+  - id: dialog
+    resource: file:share/sysop-agent/roam/root-runs.ts
+    title: Root runs from a dialog in the Pi Roam plugin
 ---
 
 # Overview
@@ -111,10 +114,7 @@ SSH, allocate a terminal (`ssh -t`). Local and remote execution use the same flo
 
 Replace `fix-network.sh` with the basename in the handoff.
 
-In Pi Roam, "Run as root…" under the agent's hand-over does the same without a
-terminal window: it runs this `sysop-sudo` on the machine and shows its prompt
-and sudo's password prompt in a dialog. Only a person with Use on the machine
-can answer them.[^delivery]
+In Pi Roam you can use a [dialog](#run-as-root-in-pi-roam) instead of a terminal.
 
 1. The runner resolves the script, checks its resolution, and pins the Git
    snapshot without changing the real index. The latest apply is selected
@@ -135,6 +135,59 @@ can answer them.[^delivery]
    the run does not create one, so sudo asks every time unless its policy says
    `NOPASSWD`. `SUDO_BIN` and `SYSOP_ETC_DIR` are no longer read. This does not
    protect an account whose shell setup is already compromised.[^runner]
+
+# Run as root in Pi Roam
+
+The sysop plugin can run a handed-over script from the session. `sysop-sudo` and
+the script are the same as in a terminal, so everything under
+[Terminal confirmation](#terminal-confirmation) applies.[^dialog]
+
+1. The agent ends its answer with the hand-over line, such as
+   `Needs root: sysop-sudo fix-network.sh`. This only makes the **Run as root…**
+   button appear. Nothing has started.
+2. You press the button. The plugin starts `sysop-sudo` in a hidden terminal on
+   the machine the conversation works on, this one or an SSH host.
+3. The dialog shows the runner's summary and the project. **Show script** is the
+   prompt's `d`, **Execute as root** its `y`, **Cancel** its `n`.
+4. When sudo asks, a password field appears with sudo's own words. It appears
+   again if the password was refused. With a `NOPASSWD` policy there is no such
+   step, and **Execute as root** is the last one.
+5. The dialog shows the exit status and log path. The result reaches the agent
+   through the outbox, as after a run in a terminal.
+
+**What is taken from the line.** The text after `Needs root:` is never executed.
+The plugin takes only the script name or `--undo` from it and builds the command
+itself, without a shell:
+
+```sh
+/usr/bin/env -u OKF_BUNDLE -u SYSOP_SCRIPTS_DIR -u SYSOP_SCRIPTS_REPO \
+  sysop-sudo --sysop-path <project> <script-name>
+```
+
+The three variables are removed so that the project shown is the one used. No
+model takes part after the button is pressed.
+
+**No button?** The line must be the last one of a finished answer and have the
+exact form: optionally `ssh -t <host>`, then `sysop-sudo`, optionally
+`--sysop-path <project>`, then one script name or `--undo`. There is also no
+button if it names another project or machine than the conversation works on, or
+if you lack Use on the machine. On an SSH host, `<host>` must be the machine's
+name in Pi Roam, where that name can be an SSH destination. Use a terminal then.
+
+| Event | What happens |
+|-------|--------------|
+| Dialog closed at a question | Nothing runs. |
+| Question unanswered for 10 minutes | It is given up; nothing runs. |
+| Dialog closed while the script runs | The script goes on. |
+| Connection lost or Pi Roam stopped while the script runs | The script goes on; `sysop-sudo` records it and queues the result. |
+| Connection lost or Pi Roam crashed at a question | Nothing runs. The question may stay open and block other root runs until the next **Run as root…** on that machine gives it up. |
+
+**Who can answer.** Only a signed-in person with Use on the machine, each for
+their own run. Agents are refused. The password passes through the browser and
+the Pi Roam server to the terminal; the plugin does not store or log it or show
+it to an agent. Away from the computer that runs Pi Roam, use an encrypted
+connection. This is no sandbox: agents run as your user, so a malicious one could
+tamper with the plugin, as with your shell setup.
 
 # Results and undo
 
@@ -193,4 +246,5 @@ undo completed runs.[^script][^runner]
 [^script]: The sysop wrapper's Pi event processing, handoff policy, and caller-owned session state.
 [^runner]: The sysop-sudo terminal prompt, Git snapshot, sudo invocation, ledger and outbox implementation.
 [^results]: The sysop-results follower that streams queued results and removes acknowledged ones.
-[^delivery]: The Pi Roam plugin in `share/sysop-agent/roam/`, which follows the outbox, adds results to the session and runs handed-over scripts from a dialog.
+[^delivery]: The Pi Roam plugin in `share/sysop-agent/roam/`, which follows the outbox and adds results to the session.
+[^dialog]: The Pi Roam plugin's dialog: the hand-over parser (`handover.ts`), the runs and their command (`root-runs.ts`), the prompts (`root-terminal.ts`) and who may use it (`root-run-server.ts`).
