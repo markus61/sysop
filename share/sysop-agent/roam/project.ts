@@ -37,7 +37,9 @@ export function instructions(project: Project, machine: string, thisDevice: bool
 	const common =
 		`sysop runs in Pi Roam here. \`$PI_SESSION_ID\` is set in your bash tool. Terminal tools can't open or type into ` +
 		"a terminal in this session: root steps are confirmed by the operator alone. The result of a root step arrives " +
-		"in this session by itself while the session is open; if it was closed, it arrives when it is opened again.\n\n" +
+		"in this session by itself while the session is open; if it was closed, it arrives when it is opened again. An answer " +
+		"whose last line is exactly the `Needs root:` hand-over gets a \"Run as root…\" button, with which the operator " +
+		"confirms and gives the password here instead of in a terminal. It is theirs alone: don't ask for the password.\n\n" +
 		"Ask the user with `tools.pi__things__workspace__ask({ question, choices, why })` in a `codemode` script: it shows " +
 		"buttons for `choices` (2 to 10; leave them out for a written answer). Mark your recommendation in its choice, if " +
 		"you have one. Don't repeat the question or its options as text. Then end your turn: the answer arrives in this " +

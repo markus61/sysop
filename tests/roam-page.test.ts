@@ -1,7 +1,7 @@
 // The Knowledge tab in a real browser on Pi Roam's test server, with the real kb. tests/roam.sh runs it where there is
 // a Chrome or Chromium. SYSOP_SCREENSHOT names a file for a picture of the result.
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
@@ -13,6 +13,7 @@ import { AgentConversation, SessionWorkspace } from "@earendil-works/pi-roam/v1/
 import { openPage, owner, TEST_MODEL_PROVIDER, testModelProvider } from "@earendil-works/pi-roam/v1/testing";
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-roam/v1/worker";
 import { FixPromptKind } from "./plugin/contract.ts";
+import { rootProject } from "./roam-sudo.ts";
 
 it("opens as a tab, searches what is typed, lists names and opens their pages", async () => {
 	const project = mkdtempSync(join(tmpdir(), "sysop-roam-page-"));
@@ -327,5 +328,106 @@ it("starts a session that fixes an open finding, with the prompt as configured",
 	} finally {
 		await opened.close(context);
 		rmSync(project, { recursive: true, force: true });
+	}
+});
+
+it("runs a handed-over script as root from a dialog, in the right project only", async () => {
+	const base = mkdtempSync(join(tmpdir(), "sysop-roam-root-"));
+	const project = rootProject(base, process.env.SYSOP_ROOT!);
+	const opened = await openPage(
+		{
+			plugins: [process.env.SYSOP_ROAM_PLUGIN!, TEST_MODEL_PROVIDER],
+			as: owner,
+			viewport: { width: 1300, height: 800, phone: false },
+			allowWarnings: "sessions without a model of their own",
+		},
+		context,
+	);
+	const { browser, server, as } = opened;
+	const wait = async (expression: string) => {
+		try {
+			await browser.wait(expression);
+		} catch (error) {
+			console.error(expression, await browser.evaluate(`location.href + "\\n" + document.body.innerText.slice(0, 2500)`), browser.errors);
+			throw error;
+		}
+	};
+	const one = (name: string) => `document.querySelector("[data-sysop-root${name}]")`;
+	const press = async (find: string) => {
+		await wait(find);
+		await browser.evaluate(`${find}.setAttribute("data-press", "")`);
+		await browser.click("[data-press]");
+		await browser.evaluate(`document.querySelector("[data-press]")?.removeAttribute("data-press")`);
+	};
+	const picture = async (name: string) => {
+		if (!process.env.SYSOP_SCREENSHOT) return;
+		const { data } = (await browser.call("Page.captureScreenshot")) as { data: string };
+		writeFileSync(`${process.env.SYSOP_SCREENSHOT}.${name}.png`, Buffer.from(data, "base64"));
+	};
+	const ran = () => (existsSync(join(base, "fix-it.ran")) ? readFileSync(join(base, "fix-it.ran"), "utf8") : "");
+	try {
+		const { pi, machine } = await server.host.root(async (ctx) => {
+			const pi = await (await ctx.get(Things, {})).pi({}, ctx);
+			const machine = await until((await ctx.get(OneThing, { kind: ThisDevice.name })).thing, (id) => id !== "", ctx);
+			return { pi, machine };
+		}, context);
+		const provider = await testModelProvider(
+			server,
+			{
+				workspace: pi,
+				by: as,
+				script: ["Elsewhere.\n\nNeeds root: ssh -t web1 sysop-sudo fix-it", "Low risk.\n\nNeeds root: sysop-sudo fix-it"],
+			},
+			context,
+		);
+		const workspace = await server.host.root(async (ctx) => {
+			const location = { kind: "folder", location: { machine, folder: join(project, "scripts") } };
+			const input = { location, model: { provider, model: "faux-1", thinking: "off" } };
+			const by = { kind: "person", person: as.person } as const;
+			const things = await ctx.get(Things, {});
+			return (await makeWorkspace(things, SessionWorkspace, { workspace: pi, name: "Root", input: input as never, by }, ctx)).workspace;
+		}, context);
+		await opened.open(`/at/w/${workspace}?app=pi.coding.app`);
+		const say = (text: string) =>
+			server.host.root(
+				async (ctx) => {
+					const conversation = conversationKey(ROOT_CONVERSATION_ID);
+					const feed = await ctx.get(AgentConversation, { session: sessionOf(workspace), conversation });
+					await feed.submit!({ parts: [text] as never, whenBusy: "steer", requestId: uuidv7() }, ctx);
+				},
+				context,
+				{ principal: as },
+			);
+		await say("First.");
+		await wait(`document.body.innerText.includes("ssh -t web1")`);
+		await say("Second.");
+		await wait(one(""));
+		assert.equal(await browser.evaluate(`document.querySelectorAll("[data-sysop-root]").length`), 1, "no button for another machine");
+		await picture("root-button");
+
+		// Cancelled: nothing runs, and the next press asks anew.
+		await press(one(""));
+		await wait(one("-summary"));
+		assert.match(await browser.text("[data-sysop-root-summary]"), new RegExp(`Script: +fix-it[^]*Project: ${project}`));
+		await press(one("-cancel"));
+		await wait(`!${one("-run")}`);
+		await press(one(""));
+		await press(one("-show"));
+		await wait(`${one("-review")}?.textContent.includes("# THE-SCRIPT")`);
+		await picture("root-confirm");
+		await press(one("-yes"));
+		await wait(`document.activeElement?.type === "password"`);
+		await picture("root-password");
+		await browser.type("[data-sysop-root-password] input, input[data-sysop-root-password]", "right");
+		assert.equal(ran(), "");
+		await press(one("-send"));
+		await wait(`${one("-said")}?.textContent.includes("script exit status: 0")`);
+		await picture("root-done");
+		assert.equal(ran(), "ran\n");
+		await press(one("-close"));
+		await wait(`!${one("-run")}`);
+	} finally {
+		await opened.close(context);
+		rmSync(base, { recursive: true, force: true });
 	}
 });

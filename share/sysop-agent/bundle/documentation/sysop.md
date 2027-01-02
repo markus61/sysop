@@ -111,6 +111,11 @@ SSH, allocate a terminal (`ssh -t`). Local and remote execution use the same flo
 
 Replace `fix-network.sh` with the basename in the handoff.
 
+In Pi Roam, "Run as root…" under the agent's hand-over does the same without a
+terminal window: it runs this `sysop-sudo` on the machine and shows its prompt
+and sudo's password prompt in a dialog. Only a person with Use on the machine
+can answer them.[^delivery]
+
 1. The runner resolves the script, checks its resolution, and pins the Git
    snapshot without changing the real index. The latest apply is selected
    for undo, using the undo from the applied commit on the first attempt.
@@ -188,4 +193,4 @@ undo completed runs.[^script][^runner]
 [^script]: The sysop wrapper's Pi event processing, handoff policy, and caller-owned session state.
 [^runner]: The sysop-sudo terminal prompt, Git snapshot, sudo invocation, ledger and outbox implementation.
 [^results]: The sysop-results follower that streams queued results and removes acknowledged ones.
-[^delivery]: The Pi Roam plugin in `share/sysop-agent/roam/`, which follows the outbox and adds results to the session.
+[^delivery]: The Pi Roam plugin in `share/sysop-agent/roam/`, which follows the outbox, adds results to the session and runs handed-over scripts from a dialog.

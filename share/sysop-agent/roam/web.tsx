@@ -1,16 +1,17 @@
 import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
-import { BuildIcon, CheckRow, DescriptionIcon, SearchIcon, thingPage } from "@earendil-works/pi-roam/v1/web";
+import { BuildIcon, CheckRow, Components, componentOf, DescriptionIcon, SearchIcon, thingPage } from "@earendil-works/pi-roam/v1/web";
 import { switchesPage } from "@earendil-works/pi-roam/v1/web/harness";
-import { SessionParts, sidePart } from "@earendil-works/pi-roam/v1/web/transcript";
+import { AnswerFoot, SessionParts, sidePart } from "@earendil-works/pi-roam/v1/web/transcript";
 import { FixPromptKind, RULES_SWITCHES, RulesKind } from "./contract.ts";
 import { KnowledgePane, knowledgeRoute } from "./contract.web.ts";
 import { FIX_PROMPT_READ, FixPromptMake, FixPromptSettings } from "./fix-prompt-settings.tsx";
 import { KnowledgeTab } from "./knowledge-tab.tsx";
 import { messages } from "./messages.ts";
-import { OpenPages } from "./open-pages.tsx";
+import { RootFoot, SideCommands } from "./root-run.tsx";
 
 export default defineFacet((_host, self) => {
 	self.contribute(Translations, messages.translations);
+	self.contribute(Components, [componentOf(AnswerFoot, RootFoot, { replaces: true })]);
 	self.contribute(SessionParts, [
 		sidePart({
 			token: KnowledgePane,
@@ -18,7 +19,7 @@ export default defineFacet((_host, self) => {
 			icon: SearchIcon,
 			component: KnowledgeTab,
 			route: knowledgeRoute,
-			commands: OpenPages,
+			commands: SideCommands,
 			keepMounted: true, // the search stays while another tab shows
 		}),
 	]);

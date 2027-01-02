@@ -11,6 +11,7 @@ import { FACTS, factsOf, foundOf, NO_PROJECT, PROJECT, SCAN, typesOf } from "./k
 import { Knowledge, SignedOff } from "./knowledge.ts";
 import { messages } from "./messages.ts";
 import { sysopPlugin } from "./plugin.ts";
+import { serveRootRun } from "./root-run-server.ts";
 import { SIGN_OFF } from "./sign-off.ts";
 
 const RulesSwitches = sysopPlugin.thingValue(RulesKind, "switches", switchesValue(RULES_SWITCHES));
@@ -28,6 +29,7 @@ const NEEDS_USE = deny("sysop: searching needs Use on the machine", messages.mes
 const USE = allow({});
 
 export default defineFacet((host) => {
+	serveRootRun(host);
 	serveToolSwitches(host, RulesKind, RULES_SWITCHES, RulesSwitches);
 	thingServer(host, FixPromptKind, {
 		values: [FixPromptText],

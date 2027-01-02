@@ -9,6 +9,34 @@ const { follow } = await import(join(plugin, "delivery.ts"));
 const { check, format } = await import(join(plugin, "result.ts"));
 const { instructions, parseProbe, PROBE } = await import(join(plugin, "project.ts"));
 
+// The hand-over line: only what it can mean is taken, and only for this project on this machine.
+const { handoverOf, isFor } = await import(join(plugin, "handover.ts"));
+const handed = (line) => { const h = handoverOf(`Risk: low.\n\n${line}`); return h && [h.destination, h.project, h.script]; };
+for (const [text, want] of [
+  ["Needs root: sysop-sudo fix-it.sh", [undefined, undefined, "fix-it.sh"]],
+  ["**Needs root:** `sysop-sudo fix-it.sh`", [undefined, undefined, "fix-it.sh"]],
+  ["```\nNeeds root: sysop-sudo --undo\n```\n", [undefined, undefined, null]],
+  ["Needs root: sysop-sudo --sysop-path '/srv/a b' fix", [undefined, "/srv/a b", "fix"]],
+  ["Needs root: ssh -t me@web1 sysop-sudo --sysop-path /srv/p fix", ["me@web1", "/srv/p", "fix"]],
+  ["Needs root: sysop-sudo fix; reboot", undefined],
+  ["Needs root: sysop-sudo fix && reboot", undefined],
+  ["Needs root: sysop-sudo --non-interactive fix", undefined],
+  ["Needs root: sysop-sudo fix.undo", undefined],
+  ["Needs root: sysop-sudo ../fix", undefined],
+  ["Needs root: sysop-sudo <script-name>", undefined],
+  ["Needs root: sudo bash fix", undefined],
+  ["Needs root: ssh -t -oProxyCommand=x sysop-sudo fix", undefined],
+  ["Needs root: sysop-sudo", undefined],
+  ["Needs root: sysop-sudo fix\n\nMore to come.", undefined],
+]) assert.deepEqual(handed(text), want, text);
+const fits = (line, machine, here) => isFor(handoverOf(line), "/srv/p", machine, here);
+assert.ok(fits("Needs root: sysop-sudo fix", "This device", true));
+assert.ok(fits("Needs root: sysop-sudo --sysop-path /srv/p/ fix", "This device", true));
+assert.ok(!fits("Needs root: sysop-sudo --sysop-path /srv/other fix", "This device", true));
+assert.ok(!fits("Needs root: ssh -t web1 sysop-sudo fix", "This device", true), "another machine's step");
+assert.ok(fits("Needs root: ssh -t web1 sysop-sudo fix", "web1", false));
+assert.ok(!fits("Needs root: ssh -t web2 sysop-sudo fix", "web1", false));
+
 const base = {
   version: 2, session_id: "s1", project: "/srv/project", machine: "fixture", action: "apply", script: "fix-it",
   commit: "a".repeat(40), started: true, exit_status: 0, run_count: 1, log: "/srv/run.log",

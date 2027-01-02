@@ -53,7 +53,7 @@ export function check(value: unknown, session: string): Result {
 }
 
 // Keep terminal control and bidi formatting characters out of the transcript.
-const clean = (text: string) =>
+export const clean = (text: string) =>
 	text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => (c === "\n" || c === "\t" ? c : "\uFFFD"));
 
 /** What the agent reads. `machine` is Roam's name of the machine it came from; the rest is what the host says. */

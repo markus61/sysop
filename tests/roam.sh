@@ -22,7 +22,7 @@ HOME="$dev/home" XDG_CONFIG_HOME='' PI_CODING_AGENT_DIR='' PI_BIN="$dev/home/bin
     "$root/bin/sysop-agent-install" --no-pi-update >/dev/null
 rm -rf plugin
 cp -r home/.config/pi/plugins/sysop-roam plugin
-cp "$root"/tests/roam-*.test.ts .
+cp "$root"/tests/roam-*.test.ts "$root/tests/roam-sudo.ts" .
 cat > tsconfig.json <<'JSON'
 { "extends": "@earendil-works/pi-roam/tsconfig.plugin.json", "include": ["plugin/*.ts", "plugin/*.tsx"],
   "files": ["node_modules/@earendil-works/pi-roam/src/api/v1/web/css.d.ts"] }
@@ -37,5 +37,5 @@ for browser in "${CHROMIUM_BIN:-}" google-chrome chromium; do
     fi
 done
 [[ ${#tests[@]} == 2 ]] || echo 'skip  page test (no Chrome or Chromium; set CHROMIUM_BIN)'
-PATH="$root/bin:$PATH" SYSOP_ROAM_PLUGIN="$dev/plugin" "$node" --disable-warning=ExperimentalWarning \
+PATH="$root/bin:$PATH" SYSOP_ROOT="$root" SYSOP_ROAM_PLUGIN="$dev/plugin" "$node" --disable-warning=ExperimentalWarning \
     --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 "${tests[@]}"

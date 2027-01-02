@@ -12,8 +12,19 @@ runs Pi.
 - **Rules.** In a sysop project the agent gets the sysop rules, the hand-over command for that machine, and
   `$PI_SESSION_ID` in bash. A project is a folder with `bundle/` and `scripts/`, found from the session's working folder
   upwards.
+- **Root steps.** An answer that ends with the agent's `Needs root:` line gets a "Run as root…" button, if the line is for
+  the project and machine the conversation works on. It starts that machine's own `sysop-sudo`, unchanged, in a terminal
+  nobody sees. A dialog shows its summary, and on request the pinned script and changes, then asks for the password when
+  sudo does. No model takes part: the button passes on only the script's name, and only the operator's presses and
+  typing answer. The project shown is the one used: `OKF_BUNDLE` and `SYSOP_SCRIPTS_DIR` don't count here.
+  - It takes a signed-in person with Use on the machine, as a terminal there does. Agents can't reach it.
+  - The password goes through Pi Roam's page and server to the terminal. It is not stored or logged, and no agent sees it.
+    Away from this computer, open Pi Roam over an encrypted connection only.
+  - Closing the dialog at a question runs nothing. After 10 minutes a question is given up. A script that runs
+    goes on when the dialog, the connection or Pi Roam ends, and its result arrives as always.
+  - A terminal works as before, and stays the way for scripts too long for the dialog.
 - **Questions.** The agent asks with Pi Roam's own question buttons, or with a widget for a form. In a shell, `sysop` asks in
-  plain text instead. Root steps are still confirmed in `sysop-sudo` only.
+  plain text instead. An answer there never confirms a root step.
 - **Instructions.** `sysop__roam__rules__read` gives agents `sysop-root-change`, `sysop-docs` and `INIT.md` on demand.
   Switch it under Agent tools in a place's Settings.
 - **Knowledge.** A tab in a session's area (its "+" menu) with a search box. The text goes to `kb scan --grep` on the
